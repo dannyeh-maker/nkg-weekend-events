@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v1.5.0';
+const CACHE_VERSION = 'v1.6.0';
 const APP_SHELL_CACHE = `nkg-shell-${CACHE_VERSION}`;
 const DATA_CACHE = `nkg-data-${CACHE_VERSION}`;
 const ACTIVE_CACHES = [APP_SHELL_CACHE, DATA_CACHE];
@@ -13,6 +13,7 @@ const APP_SHELL_ASSETS = [
   './js/urlValidator.js',
   './js/parser.js',
   './js/reminderEngine.js',
+  './js/googleCalendarHelper.js',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',

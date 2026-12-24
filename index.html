@@ -243,6 +243,13 @@
               📆 匯出全年週五 17:00 提醒 .ics
             </button>
           </div>
+
+          <div class="gcal-setting-row">
+            <label class="gcal-auto-check" for="gcal-auto-open-toggle">
+              <input id="gcal-auto-open-toggle" type="checkbox" checked />
+              <span>📅 點選「排入行程／排入晚餐」時，自動跳轉開啟 Google 行事曆</span>
+            </label>
+          </div>
         </div>
 
         <div class="backup-box">
@@ -290,7 +297,19 @@
     </div>
   </div>
 
-  <!-- 浮動提示訊息 -->
+  <!-- 多日活動排程日期快選彈窗 -->
+  <div id="day-picker-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="day-picker-title">
+    <div class="modal-sheet day-picker-sheet">
+      <div class="modal-header">
+        <h2 id="day-picker-title">📅 選擇要排入哪一天？</h2>
+        <button type="button" class="banner-close-btn" data-action="close-day-picker" aria-label="關閉選擇">✕</button>
+      </div>
+      <div id="day-picker-event-name" class="day-picker-event-name"></div>
+      <div id="day-picker-options" class="day-picker-options"></div>
+    </div>
+  </div>
+
+  <!-- 浮動提示訊息（支援一鍵寫入 Google 行事曆按鈕） -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script type="module" src="./js/app.js"></script>

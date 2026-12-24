@@ -24,6 +24,12 @@ import {
   generateSingleWeekIcs,
   generateAnnualIcs,
 } from './reminderEngine.js';
+import {
+  buildEventGoogleCalendarUrl,
+  buildDinnerGoogleCalendarUrl,
+  generateWeekendItineraryIcs,
+  getShortDateLabel,
+} from './googleCalendarHelper.js';
 
 const STORAGE_KEYS = {
   EVENTS: 'nkg_weekend_events_v5',
@@ -32,10 +38,12 @@ const STORAGE_KEYS = {
   FOODS_SOURCE: 'nkg_district_foods_source_v2',
   PINNED: 'nkg_pinned_districts_v1',
   ITINERARY: 'nkg_itinerary_ids_v1',
+  ITINERARY_DAY_MAP: 'nkg_itinerary_day_map_v1',
   DINNER_PLAN: 'nkg_dinner_plan_v1',
   TRACKED_FESTIVALS: 'nkg_tracked_festivals_v1',
   REMINDER_OVERRIDE: 'nkg_reminder_override_v1',
   REMINDER_TARGET: 'nkg_reminder_target_v1',
+  AUTO_OPEN_GCAL: 'nkg_auto_open_gcal_v1',
 };
 
 const DAY_ORDER = ['週五晚', '週六', '週日'];
@@ -66,8 +74,11 @@ const state = {
   annualModalCity: '全部',
   pinnedKeys: [],
   itineraryIds: [],
+  itineraryDayMap: {}, // { [eventId]: '週五晚' | '週六' | '週日' }
   trackedFestivalIds: [],
   dinnerPlan: { 週五晚: [], 週六: [], 週日: [] },
+  autoOpenGcal: true,
+  pendingDayPickerEventId: null,
   reminderOverride: null, // { base_friday, mode }
   reminderTargetKey: '', // "臺南市::安南區" | ""
   expandedFoodCards: new Set(),
@@ -112,6 +123,12 @@ function initUserPrefs() {
 
   const savedItinerary = loadStorageJson(STORAGE_KEYS.ITINERARY, []);
   state.itineraryIds = Array.isArray(savedItinerary) ? savedItinerary : [];
+
+  const savedDayMap = loadStorageJson(STORAGE_KEYS.ITINERARY_DAY_MAP, {});
+  state.itineraryDayMap = savedDayMap && typeof savedDayMap === 'object' ? savedDayMap : {};
+
+  const savedAutoGcal = localStorage.getItem(STORAGE_KEYS.AUTO_OPEN_GCAL);
+  state.autoOpenGcal = savedAutoGcal === null ? true : savedAutoGcal === 'true';
 
   const savedTracked = loadStorageJson(STORAGE_KEYS.TRACKED_FESTIVALS, []);
   state.trackedFestivalIds = Array.isArray(savedTracked) ? savedTracked : [];
@@ -445,15 +462,24 @@ function findNearbyRecommendations(city, district, counts) {
 
 // ===== Toast & Escaping =====
 let toastTimer = null;
-function showToast(message) {
+function showToast(message, { actionLabel = '', actionUrl = '', duration = 2600 } = {}) {
   const el = document.getElementById('toast');
   if (!el) return;
-  el.textContent = message;
+  if (actionLabel && actionUrl) {
+    el.classList.add('has-action');
+    el.innerHTML = `
+      <span class="toast-msg">${esc(message)}</span>
+      <a class="toast-action-link" href="${esc(actionUrl)}" target="_blank" rel="noopener noreferrer">${esc(actionLabel)}</a>
+    `;
+  } else {
+    el.classList.remove('has-action');
+    el.textContent = message;
+  }
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.classList.remove('show');
-  }, 2600);
+  }, actionLabel ? Math.max(duration, 5500) : duration);
 }
 
 function esc(str = '') {
@@ -777,13 +803,15 @@ function renderFoodDrawerHtml(ev) {
   `;
 }
 
-function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true } = {}) {
+function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true, scheduledDay = '' } = {}) {
   const isSaved = state.itineraryIds.includes(ev.id);
   const isOngoing = ev.event_type === 'ongoing';
   const isFestival = ev.event_type === 'seasonal_festival';
   const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.map_query || ev.venue)}`;
   const urlCheck = validateSourceUrl(ev.source_url);
   const isValidDetail = urlCheck.status === 'valid_detail';
+  const gcalDay = scheduledDay || state.itineraryDayMap[ev.id] || ev.day_tags[0] || '週六';
+  const gcalUrl = compactRemove ? buildEventGoogleCalendarUrl(ev, gcalDay, getFoodsForEvent(ev)) : '';
 
   const sourceAreaHtml = isValidDetail
     ? `
@@ -880,8 +908,20 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true 
           class="action-btn btn-save ${isSaved ? 'saved' : ''}"
           data-action="toggle-itinerary"
           data-id="${esc(ev.id)}"
-        >${compactRemove ? '✕ 移除活動' : isSaved ? '★ 已排入' : '★ 排入行程'}</button>
+        >${compactRemove ? '✕ 移除活動' : isSaved ? '✓ 已排入' : '★ 排入行程'}</button>
       </div>
+      ${
+        compactRemove && gcalUrl
+          ? `
+            <a
+              class="action-btn btn-gcal-full"
+              href="${esc(gcalUrl)}"
+              target="_blank"
+              rel="noopener noreferrer"
+            >📅 加到 Google 日曆（${esc(gcalDay)}）</a>
+          `
+          : ''
+      }
 
       ${showFoodDrawer ? renderFoodDrawerHtml(ev) : ''}
     </article>
@@ -1221,7 +1261,10 @@ function renderItineraryTab() {
   );
 
   const groupsHtml = DAY_ORDER.map((day) => {
-    const dayEvents = savedEvents.filter((ev) => ev.day_tags.includes(day));
+    const dayEvents = savedEvents.filter((ev) => {
+      const picked = state.itineraryDayMap[ev.id];
+      return picked ? picked === day : ev.day_tags.includes(day);
+    });
     const dayFoods = (state.dinnerPlan[day] || [])
       .map((fid) => foodById.get(fid))
       .filter(Boolean);
@@ -1231,7 +1274,13 @@ function renderItineraryTab() {
     const eventsHtml =
       dayEvents.length > 0
         ? `<div class="card-grid">${dayEvents
-            .map((ev) => createEventCardHtml(ev, { compactRemove: true, showFoodDrawer: false }))
+            .map((ev) =>
+              createEventCardHtml(ev, {
+                compactRemove: true,
+                showFoodDrawer: false,
+                scheduledDay: day,
+              })
+            )
             .join('')}</div>`
         : '';
 
@@ -1244,6 +1293,7 @@ function renderItineraryTab() {
               ${dayFoods
                 .map((food) => {
                   const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(food.map_query || `${food.city}${food.district}${food.name}`)}`;
+                  const dinnerGcalUrl = buildDinnerGoogleCalendarUrl(food, day);
                   const foodTheme = getCityTheme(food.city);
                   return `
                     <div class="itinerary-dinner-card" data-city-theme="${foodTheme}">
@@ -1255,15 +1305,16 @@ function renderItineraryTab() {
                       </div>
                       <div class="food-dish">必點：${esc(food.signature_dish)}</div>
                       <div class="food-meta">🕒 ${esc(food.open_hours)}｜🧭 ${esc(food.distance_note)}</div>
-                      <div class="food-mini-actions">
-                        <a class="mini-btn mini-btn-nav" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">📍 導航吃這家</a>
+                      <div class="food-mini-actions three-cols">
+                        <a class="mini-btn mini-btn-nav" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">📍 導航</a>
+                        <a class="mini-btn mini-btn-gcal" href="${esc(dinnerGcalUrl)}" target="_blank" rel="noopener noreferrer">📅 加到 Google 日曆</a>
                         <button
                           type="button"
                           class="mini-btn mini-btn-remove"
                           data-action="toggle-dinner"
                           data-food-id="${esc(food.food_id)}"
                           data-day="${esc(day)}"
-                        >✕ 移除晚餐</button>
+                        >✕ 移除</button>
                       </div>
                     </div>
                   `;
@@ -1330,7 +1381,8 @@ function renderItineraryTab() {
         已排入 <strong>${savedEvents.length}</strong> 場活動・<strong class="orange-num">${totalDinnerCount}</strong> 家晚餐${trackedFests.length > 0 ? `・<strong>${trackedFests.length}</strong> 追蹤盛事` : ''}
       </div>
       <div class="itinerary-toolbar-btns">
-        <button type="button" class="primary-btn" data-action="copy-line-itinerary">📋 複製完整行程＋晚餐導航</button>
+        <button type="button" class="primary-btn" data-action="export-itinerary-ics">📅 匯出整套行程至 Google 行事曆（.ics）</button>
+        <button type="button" class="secondary-btn" data-action="copy-line-itinerary">📋 複製 LINE 行程表</button>
         <button type="button" class="ghost-danger-btn" data-action="clear-itinerary">清空</button>
       </div>
     </div>
@@ -1578,6 +1630,11 @@ function renderReminderPanel() {
   }
   if (weekBtn) {
     weekBtn.disabled = Boolean(next.skipped);
+  }
+
+  const autoGcalToggle = document.getElementById('gcal-auto-open-toggle');
+  if (autoGcalToggle) {
+    autoGcalToggle.checked = state.autoOpenGcal;
   }
 
   if (notifStatus) {
@@ -1841,20 +1898,100 @@ function togglePin(city, district) {
   renderDistrictChips();
 }
 
-function toggleItinerary(id) {
-  const idx = state.itineraryIds.indexOf(id);
-  if (idx >= 0) {
-    state.itineraryIds.splice(idx, 1);
-    showToast('已從我的週末行程移除活動');
-  } else {
-    state.itineraryIds.push(id);
-    showToast('★ 已排入我的週末行程');
+function openDayPickerForEvent(ev) {
+  state.pendingDayPickerEventId = ev.id;
+  const modal = document.getElementById('day-picker-modal');
+  const nameEl = document.getElementById('day-picker-event-name');
+  const optionsEl = document.getElementById('day-picker-options');
+  if (!modal || !optionsEl) {
+    commitEventToItinerary(ev.id, ev.day_tags[0] || '週六');
+    return;
   }
+
+  if (nameEl) {
+    nameEl.textContent = `[${ev.city}・${ev.district}] ${ev.title}（${ev.time_text}）`;
+  }
+
+  optionsEl.innerHTML = ev.day_tags
+    .map((day) => {
+      const md = getShortDateLabel(day, new Date(), ev.weekend_range || '');
+      return `
+        <button
+          type="button"
+          class="primary-btn full-width"
+          data-action="confirm-pick-day"
+          data-event-id="${esc(ev.id)}"
+          data-day="${esc(day)}"
+        >📅 排入${esc(day)}（${esc(md)}）並同步 Google 日曆</button>
+      `;
+    })
+    .join('');
+
+  modal.hidden = false;
+}
+
+function closeDayPicker() {
+  state.pendingDayPickerEventId = null;
+  const modal = document.getElementById('day-picker-modal');
+  if (modal) modal.hidden = true;
+}
+
+function commitEventToItinerary(id, chosenDay) {
+  const ev = state.events.find((e) => e.id === id);
+  if (!ev) return;
+
+  if (!state.itineraryIds.includes(id)) {
+    state.itineraryIds.push(id);
+  }
+  state.itineraryDayMap[id] = chosenDay;
   saveStorageJson(STORAGE_KEYS.ITINERARY, state.itineraryIds);
+  saveStorageJson(STORAGE_KEYS.ITINERARY_DAY_MAP, state.itineraryDayMap);
+
+  const gcalUrl = buildEventGoogleCalendarUrl(ev, chosenDay, getFoodsForEvent(ev));
   renderHeaderStats();
   renderEventList();
   if (state.activeTab === 'itinerary') {
     renderItineraryTab();
+  }
+
+  showToast(`✓ 已排入${chosenDay}行程`, {
+    actionLabel: '📅 立即寫入 Google 行事曆',
+    actionUrl: gcalUrl,
+  });
+
+  if (state.autoOpenGcal) {
+    window.open(gcalUrl, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function toggleItinerary(id) {
+  const idx = state.itineraryIds.indexOf(id);
+  if (idx >= 0) {
+    state.itineraryIds.splice(idx, 1);
+    delete state.itineraryDayMap[id];
+    saveStorageJson(STORAGE_KEYS.ITINERARY, state.itineraryIds);
+    saveStorageJson(STORAGE_KEYS.ITINERARY_DAY_MAP, state.itineraryDayMap);
+    showToast('已從我的週末行程移除活動');
+    renderHeaderStats();
+    renderEventList();
+    if (state.activeTab === 'itinerary') {
+      renderItineraryTab();
+    }
+    return;
+  }
+
+  const ev = state.events.find((e) => e.id === id);
+  if (!ev) return;
+
+  // 若活動橫跨多天，彈出簡潔日期選擇確保寫入正確的那一天
+  if (Array.isArray(ev.day_tags) && ev.day_tags.length > 1) {
+    if (state.selectedDay !== '全部時段' && ev.day_tags.includes(state.selectedDay)) {
+      commitEventToItinerary(id, state.selectedDay);
+    } else {
+      openDayPickerForEvent(ev);
+    }
+  } else {
+    commitEventToItinerary(id, ev.day_tags?.[0] || '週六');
   }
 }
 
@@ -1867,18 +2004,59 @@ function toggleDinnerPlan(foodId, day) {
 
   if (idx >= 0) {
     list.splice(idx, 1);
+    state.dinnerPlan[day] = list;
+    saveStorageJson(STORAGE_KEYS.DINNER_PLAN, state.dinnerPlan);
     showToast(`已從${day}晚餐移除「${foodName}」`);
   } else {
     list.push(foodId);
-    showToast(`🍜 已將「${foodName}」排入${day}晚餐！`);
+    state.dinnerPlan[day] = list;
+    saveStorageJson(STORAGE_KEYS.DINNER_PLAN, state.dinnerPlan);
+
+    const gcalUrl = food ? buildDinnerGoogleCalendarUrl(food, day) : '';
+    showToast(`🍜 已排入${day}晚餐「${foodName}」`, {
+      actionLabel: gcalUrl ? '📅 立即寫入 Google 行事曆' : '',
+      actionUrl: gcalUrl,
+    });
+
+    if (state.autoOpenGcal && gcalUrl) {
+      window.open(gcalUrl, '_blank', 'noopener,noreferrer');
+    }
   }
-  state.dinnerPlan[day] = list;
-  saveStorageJson(STORAGE_KEYS.DINNER_PLAN, state.dinnerPlan);
+
   renderHeaderStats();
   renderEventList();
   if (state.activeTab === 'itinerary') {
     renderItineraryTab();
   }
+}
+
+function exportFullItineraryIcs() {
+  const savedEvents = state.events.filter((ev) => state.itineraryIds.includes(ev.id));
+  const foodById = new Map(state.foods.map((f) => [f.food_id, f]));
+
+  const scheduledEvents = [];
+  for (const ev of savedEvents) {
+    const picked = state.itineraryDayMap[ev.id];
+    const dayTag = picked || ev.day_tags[0] || '週六';
+    scheduledEvents.push({ event: ev, dayTag, nearbyFoods: getFoodsForEvent(ev) });
+  }
+
+  const scheduledDinners = [];
+  for (const day of DAY_ORDER) {
+    for (const fid of state.dinnerPlan[day] || []) {
+      const food = foodById.get(fid);
+      if (food) scheduledDinners.push({ food, dayTag: day });
+    }
+  }
+
+  const ics = generateWeekendItineraryIcs(scheduledEvents, scheduledDinners, new Date());
+  if (!ics) {
+    showToast('尚未排入任何活動或晚餐，無法匯出 .ics');
+    return;
+  }
+
+  downloadTextFile(ics, 'nkg-weekend-itinerary.ics', 'text/calendar;charset=utf-8');
+  showToast(`已匯出整套行程（${scheduledEvents.length} 活動＋${scheduledDinners.length} 晚餐）.ics`);
 }
 
 function buildLineItineraryText() {
@@ -2237,6 +2415,28 @@ function bindEvents() {
       return;
     }
 
+    const pickDayBtn = e.target.closest('[data-action="confirm-pick-day"]');
+    if (pickDayBtn) {
+      const evId = pickDayBtn.dataset.eventId;
+      const day = pickDayBtn.dataset.day;
+      closeDayPicker();
+      commitEventToItinerary(evId, day);
+      return;
+    }
+
+    if (
+      e.target.closest('[data-action="close-day-picker"]') ||
+      e.target.id === 'day-picker-modal'
+    ) {
+      closeDayPicker();
+      return;
+    }
+
+    if (e.target.closest('[data-action="export-itinerary-ics"]')) {
+      exportFullItineraryIcs();
+      return;
+    }
+
     const saveBtn = e.target.closest('[data-action="toggle-itinerary"]');
     if (saveBtn) {
       toggleItinerary(saveBtn.dataset.id);
@@ -2299,9 +2499,11 @@ function bindEvents() {
     if (e.target.closest('[data-action="clear-itinerary"]')) {
       if (confirm('確定要清空「我的週末行程」所有活動、晚餐與追蹤盛事嗎？')) {
         state.itineraryIds = [];
+        state.itineraryDayMap = {};
         state.trackedFestivalIds = [];
         state.dinnerPlan = { 週五晚: [], 週六: [], 週日: [] };
         saveStorageJson(STORAGE_KEYS.ITINERARY, []);
+        saveStorageJson(STORAGE_KEYS.ITINERARY_DAY_MAP, {});
         saveStorageJson(STORAGE_KEYS.TRACKED_FESTIVALS, []);
         saveStorageJson(STORAGE_KEYS.DINNER_PLAN, state.dinnerPlan);
         renderHeaderStats();
@@ -2488,6 +2690,16 @@ https://www.accupass.com/event/261225080012345678`;
   });
 
   document.getElementById('btn-test-notification')?.addEventListener('click', triggerTestNotification);
+
+  document.getElementById('gcal-auto-open-toggle')?.addEventListener('change', (e) => {
+    state.autoOpenGcal = e.target.checked;
+    localStorage.setItem(STORAGE_KEYS.AUTO_OPEN_GCAL, String(state.autoOpenGcal));
+    showToast(
+      state.autoOpenGcal
+        ? '已開啟：排入行程時自動開啟 Google 行事曆'
+        : '已關閉自動跳轉（仍可從提示條一鍵寫入 Google 行事曆）'
+    );
+  });
 }
 
 // ===== PWA Service Worker Registration =====
