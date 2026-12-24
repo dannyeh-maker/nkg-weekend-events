@@ -26,8 +26,8 @@ import {
 } from './reminderEngine.js';
 
 const STORAGE_KEYS = {
-  EVENTS: 'nkg_weekend_events_v4',
-  EVENTS_SOURCE: 'nkg_weekend_events_source_v4',
+  EVENTS: 'nkg_weekend_events_v5',
+  EVENTS_SOURCE: 'nkg_weekend_events_source_v5',
   FOODS: 'nkg_district_foods_v2',
   FOODS_SOURCE: 'nkg_district_foods_source_v2',
   PINNED: 'nkg_pinned_districts_v1',
@@ -39,6 +39,12 @@ const STORAGE_KEYS = {
 
 const DAY_ORDER = ['週五晚', '週六', '週日'];
 const FOOD_CATEGORIES = ['全部', '正餐主食', '夜市點心', '甜品飲料'];
+const EVENT_TYPE_FILTERS = [
+  { key: 'default', label: '全部' },
+  { key: 'weekend_only', label: '本週末限定' },
+  { key: 'seasonal_festival', label: '🎪 期間節慶/盛事' },
+  { key: 'include_ongoing', label: '含長期展覽' },
+];
 
 const state = {
   events: [],
@@ -52,7 +58,7 @@ const state = {
   selectedDistrict: null, // { city, district } | null
   searchQuery: '',
   selectedDay: '全部時段',
-  includeOngoing: false,
+  selectedTypeFilter: 'default', // default (weekend_only + seasonal_festival) | weekend_only | seasonal_festival | include_ongoing
   pinnedKeys: [],
   itineraryIds: [],
   dinnerPlan: { 週五晚: [], 週六: [], 週日: [] },
@@ -286,7 +292,9 @@ function getBaseFilteredEvents({ ignoreDistrict = false } = {}) {
   const q = normalizeText(state.searchQuery).toLowerCase();
 
   return state.events.filter((ev) => {
-    if (!state.includeOngoing && ev.event_type === 'ongoing') return false;
+    if (state.selectedTypeFilter === 'default' && ev.event_type === 'ongoing') return false;
+    if (state.selectedTypeFilter === 'weekend_only' && ev.event_type !== 'weekend_only') return false;
+    if (state.selectedTypeFilter === 'seasonal_festival' && ev.event_type !== 'seasonal_festival') return false;
 
     if (state.selectedDay !== '全部時段' && !ev.day_tags.includes(state.selectedDay)) {
       return false;
@@ -311,7 +319,7 @@ function getBaseFilteredEvents({ ignoreDistrict = false } = {}) {
         .map((f) => `${f.name} ${f.category} ${f.signature_dish}`)
         .join(' ');
       const haystack = normalizeText(
-        `${ev.title} ${ev.city} ${ev.district} ${ev.venue} ${ev.summary} ${ev.source_name} ${foodText}`
+        `${ev.title} ${ev.city} ${ev.district} ${ev.venue} ${ev.summary} ${ev.festival_period || ''} ${ev.weekend_highlight || ''} ${ev.source_name} ${foodText}`
       ).toLowerCase();
       if (!haystack.includes(q)) return false;
     }
@@ -456,10 +464,11 @@ function getTotalItineraryCount() {
 // ===== Rendering =====
 function renderHeaderStats() {
   const totalWeekend = state.events.filter((e) => e.event_type === 'weekend_only').length;
+  const totalFestival = state.events.filter((e) => e.event_type === 'seasonal_festival').length;
   const totalOngoing = state.events.filter((e) => e.event_type === 'ongoing').length;
   const metaEl = document.getElementById('header-meta');
   if (metaEl) {
-    metaEl.textContent = `本週限定 ${totalWeekend} 場・檔期展 ${totalOngoing} 場・在地小吃 ${state.foods.length} 家`;
+    metaEl.textContent = `期間節慶 ${totalFestival} 場・本週限定 ${totalWeekend} 場・長期展 ${totalOngoing} 場・小吃 ${state.foods.length} 家`;
   }
 
   const badge = document.getElementById('nav-itinerary-badge');
@@ -558,11 +567,13 @@ function renderTimeAndTypeFilters() {
       .join('');
   }
 
-  const toggle = document.getElementById('ongoing-toggle');
-  const toggleLabel = document.getElementById('ongoing-toggle-label');
-  if (toggle) toggle.checked = state.includeOngoing;
-  if (toggleLabel) {
-    toggleLabel.textContent = state.includeOngoing ? '顯示含檔期中展覽' : '只看本週末限定';
+  const typeContainer = document.getElementById('type-chips');
+  if (typeContainer) {
+    typeContainer.innerHTML = EVENT_TYPE_FILTERS.map((f) => {
+      const active = state.selectedTypeFilter === f.key ? 'active' : '';
+      const festClass = f.key === 'seasonal_festival' ? 'is-festival-chip' : '';
+      return `<button type="button" class="type-chip ${festClass} ${active}" data-type-filter="${esc(f.key)}">${esc(f.label)}</button>`;
+    }).join('');
   }
 }
 
@@ -743,6 +754,7 @@ function renderFoodDrawerHtml(ev) {
 function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true } = {}) {
   const isSaved = state.itineraryIds.includes(ev.id);
   const isOngoing = ev.event_type === 'ongoing';
+  const isFestival = ev.event_type === 'seasonal_festival';
   const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.map_query || ev.venue)}`;
   const urlCheck = validateSourceUrl(ev.source_url);
   const isValidDetail = urlCheck.status === 'valid_detail';
@@ -782,9 +794,20 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true 
         ? '<span class="badge badge-inferred" title="依地標自動推論行政區">地標推論</span>'
         : '';
 
-  const typeBadge = isOngoing
-    ? '<span class="badge badge-ongoing">檔期中常設展</span>'
-    : '<span class="badge badge-weekend">本週末限定</span>';
+  const typeBadge = isFestival
+    ? ''
+    : isOngoing
+      ? '<span class="badge badge-ongoing">長期常設展</span>'
+      : '<span class="badge badge-weekend">本週末限定</span>';
+
+  const festivalBannerHtml = isFestival
+    ? `<div class="festival-period-badge">🎪 期間節慶｜檔期：${esc(ev.festival_period || '期間限定年度盛事')}</div>`
+    : '';
+
+  const weekendHighlightHtml =
+    isFestival && ev.weekend_highlight
+      ? `<div class="festival-highlight-box">🔥 ${esc(ev.weekend_highlight)}</div>`
+      : '';
 
   const dayTagsHtml = ev.day_tags
     .map((tag) => `<span class="day-tag">${esc(tag)}</span>`)
@@ -792,7 +815,8 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true 
   const cityTheme = getCityTheme(ev.city);
 
   return `
-    <article class="event-card ${isOngoing ? 'is-ongoing' : 'is-weekend'}" data-city-theme="${cityTheme}">
+    <article class="event-card ${isFestival ? 'is-festival' : isOngoing ? 'is-ongoing' : 'is-weekend'}" data-city-theme="${cityTheme}">
+      ${festivalBannerHtml}
       <div class="card-top-meta">
         <div class="card-location-row">
           <span class="badge badge-loc" data-city-theme="${cityTheme}">${esc(ev.city)}・${esc(ev.district)}</span>
@@ -803,6 +827,8 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true 
       </div>
 
       <h3 class="card-title">${esc(ev.title)}</h3>
+
+      ${weekendHighlightHtml}
 
       <div class="card-info-line">
         <span class="info-icon" aria-hidden="true">📍</span>
@@ -1711,9 +1737,11 @@ function bindEvents() {
     renderEventList();
   });
 
-  // 類型開關
-  document.getElementById('ongoing-toggle')?.addEventListener('change', (e) => {
-    state.includeOngoing = e.target.checked;
+  // 類型篩選晶片
+  document.getElementById('type-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.type-chip');
+    if (!btn) return;
+    state.selectedTypeFilter = btn.dataset.typeFilter;
     state.emptyDistrictNotice = null;
     renderTimeAndTypeFilters();
     renderDistrictChips();
@@ -1771,6 +1799,7 @@ function bindEvents() {
       state.selectedDistrict = null;
       state.searchQuery = '';
       state.selectedDay = '全部時段';
+      state.selectedTypeFilter = 'default';
       state.emptyDistrictNotice = null;
       if (searchInput) searchInput.value = '';
       if (clearSearchBtn) clearSearchBtn.hidden = true;

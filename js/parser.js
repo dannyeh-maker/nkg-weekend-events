@@ -95,7 +95,12 @@ export function normalizeEvent(raw, index = 0) {
     district_confidence = inferred.confidence;
   }
 
-  const event_type = raw.event_type === 'ongoing' ? 'ongoing' : 'weekend_only';
+  const VALID_EVENT_TYPES = ['weekend_only', 'seasonal_festival', 'ongoing'];
+  const event_type = VALID_EVENT_TYPES.includes(raw.event_type)
+    ? raw.event_type
+    : 'weekend_only';
+  const festival_period = String(raw.festival_period || '').trim();
+  const weekend_highlight = String(raw.weekend_highlight || '').trim();
   const day_tags = normalizeDayTags(raw.day_tags);
   const time_text = String(raw.time_text || '').trim() || '依主辦單位公告';
   const rawSummary = String(raw.summary || '').trim();
@@ -125,6 +130,8 @@ export function normalizeEvent(raw, index = 0) {
     district,
     district_confidence,
     event_type,
+    festival_period,
+    weekend_highlight,
     day_tags,
     time_text,
     venue,
@@ -213,9 +220,17 @@ function parsePlainTextBlock(block, index) {
   }
 
   // 判斷類型與時段
-  const event_type = /(常設展|跨月|檔期中|特展期間|展期至)/.test(fullText)
-    ? 'ongoing'
-    : 'weekend_only';
+  const event_type = /(管樂節|燈節|空山祭|蜂炮|燈會|嘉年華|期間節慶|年度盛事)/.test(fullText)
+    ? 'seasonal_festival'
+    : /(常設展|跨月|檔期中|特展期間|展期至)/.test(fullText)
+      ? 'ongoing'
+      : 'weekend_only';
+  const periodLine = lines.find((l) => /^(檔期|展期|節慶期間|活動期間)[:：]/.test(l));
+  const festival_period = periodLine
+    ? periodLine.replace(/^(檔期|展期|節慶期間|活動期間)[:：]\s*/, '').trim()
+    : '';
+  const highlightLine = lines.find((l) => /^(本週末重點|週末重點|本週重頭戲)[:：]/.test(l));
+  const weekend_highlight = highlightLine ? highlightLine.trim() : '';
   const day_tags = inferDayTagsFromText(fullText);
 
   return normalizeEvent(
@@ -225,6 +240,8 @@ function parsePlainTextBlock(block, index) {
       district: loc.district,
       district_confidence: loc.confidence,
       event_type,
+      festival_period,
+      weekend_highlight,
       day_tags,
       time_text,
       venue: venue || '依現場公告為準',

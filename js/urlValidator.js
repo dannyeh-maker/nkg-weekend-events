@@ -62,6 +62,7 @@ export const SOURCE_NAME_TO_DOMAIN = {
   衛武營: 'npac-weiwuying.org',
   高雄市立美術館: 'kmfa.gov.tw',
   嘉義市觀光旅遊網: 'travel.chiayi.gov.tw',
+  嘉義市政府文化局: 'cabcy.chiayi.gov.tw',
   嘉義縣文化觀光局: 'tbocc.cyhg.gov.tw',
   Accupass: 'accupass.com',
 };

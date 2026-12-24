@@ -540,6 +540,34 @@ code {
   border-color: var(--amber-500);
 }
 
+.type-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.type-chip {
+  min-height: 30px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.type-chip.is-festival-chip {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+
+.type-chip.active {
+  background: var(--amber-500);
+  color: #121417;
+  border-color: var(--amber-500);
+}
+
 .toggle-pill {
   display: inline-flex;
   align-items: center;
@@ -700,6 +728,33 @@ code {
 
 .event-card.is-ongoing {
   box-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.25);
+}
+
+/* 期間節慶專屬：金色雙框徽章與本週末重點高亮框 */
+.festival-period-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 3px double #fbbf24;
+  color: #fde68a;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+}
+
+.festival-highlight-box {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, rgba(251, 191, 36, 0.18), rgba(245, 158, 11, 0.08));
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fef3c7;
+  font-size: 0.86rem;
+  font-weight: 700;
+  line-height: 1.45;
 }
 
 .card-top-meta {
