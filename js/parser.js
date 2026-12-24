@@ -17,6 +17,40 @@ export { validateSourceUrl, buildDirectSearchUrl, buildBackupSearchUrl };
 const VALID_DAY_TAGS = ['週五晚', '週六', '週日'];
 const VALID_CONFIDENCE = ['verified', 'inferred', 'unknown'];
 
+/**
+ * 從檔期文字（例："2026/12/19 - 2027/01/01" 或 "至 2026-03-31"）擷取最後一個明確西元日期 YYYY-MM-DD
+ */
+export function extractEndDateYmd(text = '') {
+  const matches = [...String(text || '').matchAll(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/g)];
+  if (matches.length === 0) return '';
+  const last = matches[matches.length - 1];
+  const y = Number(last[1]);
+  const m = String(Number(last[2])).padStart(2, '0');
+  const d = String(Number(last[3])).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * 判斷活動是否已過期（比對 end_date 或 festival_period 結束日是否早於今日）
+ */
+export function isEventExpired(ev, referenceDate = new Date()) {
+  const endYmd = String(ev?.end_date || '').trim() || extractEndDateYmd(ev?.festival_period || '');
+  if (!endYmd) return false;
+  const parts = endYmd.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return false;
+  const endDt = new Date(parts[0], parts[1] - 1, parts[2], 23, 59, 59, 999);
+  const todayStart = new Date(
+    referenceDate.getFullYear(),
+    referenceDate.getMonth(),
+    referenceDate.getDate(),
+    0,
+    0,
+    0,
+    0
+  );
+  return endDt.getTime() < todayStart.getTime();
+}
+
 function generateId(title, idx) {
   const base = normalizeText(title || 'event')
     .replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '')
@@ -101,6 +135,7 @@ export function normalizeEvent(raw, index = 0) {
     : 'weekend_only';
   const festival_period = String(raw.festival_period || '').trim();
   const weekend_highlight = String(raw.weekend_highlight || '').trim();
+  const end_date = String(raw.end_date || '').trim() || extractEndDateYmd(festival_period);
   const day_tags = normalizeDayTags(raw.day_tags);
   const time_text = String(raw.time_text || '').trim() || '依主辦單位公告';
   const rawSummary = String(raw.summary || '').trim();
@@ -132,6 +167,7 @@ export function normalizeEvent(raw, index = 0) {
     event_type,
     festival_period,
     weekend_highlight,
+    end_date,
     day_tags,
     time_text,
     venue,

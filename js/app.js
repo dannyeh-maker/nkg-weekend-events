@@ -17,6 +17,7 @@ import {
   validateSourceUrl,
   buildDirectSearchUrl,
   buildBackupSearchUrl,
+  isEventExpired,
 } from './parser.js';
 import {
   getNextReminder,
@@ -37,8 +38,8 @@ import {
 } from './icsCalendarHelper.js';
 
 const STORAGE_KEYS = {
-  EVENTS: 'nkg_weekend_events_v5',
-  EVENTS_SOURCE: 'nkg_weekend_events_source_v5',
+  EVENTS: 'nkg_weekend_events_v6',
+  EVENTS_SOURCE: 'nkg_weekend_events_source_v6',
   FOODS: 'nkg_district_foods_v2',
   FOODS_SOURCE: 'nkg_district_foods_source_v2',
   PINNED: 'nkg_pinned_districts_v1',
@@ -77,6 +78,7 @@ const state = {
   searchQuery: '',
   selectedDay: '全部時段',
   selectedTypeFilter: 'default', // default (weekend_only + seasonal_festival) | weekend_only | seasonal_festival | include_ongoing
+  showExpired: false,
   activeFestivalId: null, // 點擊年度節慶膠囊時的鎖定節慶 ID
   annualModalOpen: false,
   annualModalCity: '全部',
@@ -338,8 +340,10 @@ function getTargetDinnerDay(ev) {
 // ===== Filtering Logic =====
 function getBaseFilteredEvents({ ignoreDistrict = false } = {}) {
   const q = normalizeText(state.searchQuery).toLowerCase();
+  const now = new Date();
 
   return state.events.filter((ev) => {
+    if (!state.showExpired && isEventExpired(ev, now)) return false;
     if (state.selectedTypeFilter === 'default' && ev.event_type === 'ongoing') return false;
     if (state.selectedTypeFilter === 'weekend_only' && ev.event_type !== 'weekend_only') return false;
     if (state.selectedTypeFilter === 'seasonal_festival' && ev.event_type !== 'seasonal_festival') return false;
@@ -669,9 +673,11 @@ function getTotalItineraryCount() {
 
 // ===== Rendering =====
 function renderHeaderStats() {
-  const totalWeekend = state.events.filter((e) => e.event_type === 'weekend_only').length;
-  const totalFestival = state.events.filter((e) => e.event_type === 'seasonal_festival').length;
-  const totalOngoing = state.events.filter((e) => e.event_type === 'ongoing').length;
+  const now = new Date();
+  const activeEvents = state.events.filter((e) => !isEventExpired(e, now));
+  const totalWeekend = activeEvents.filter((e) => e.event_type === 'weekend_only').length;
+  const totalFestival = activeEvents.filter((e) => e.event_type === 'seasonal_festival').length;
+  const totalOngoing = activeEvents.filter((e) => e.event_type === 'ongoing').length;
   const metaEl = document.getElementById('header-meta');
   if (metaEl) {
     metaEl.textContent = `期間節慶 ${totalFestival} 場・本週限定 ${totalWeekend} 場・長期展 ${totalOngoing} 場・小吃 ${state.foods.length} 家`;
@@ -777,52 +783,64 @@ function renderFoodDrawerHtml(ev) {
   const targetDay = getTargetDinnerDay(ev);
   const filter = getFoodDrawerFilter(ev.id);
 
-  // 展開時套用分類晶片與晚餐開關；收合時預設顯示前 3 間精選（優先 dinner_friendly 正餐主食）
-  let displayFoods = foods;
-  if (isExpanded) {
-    displayFoods = foods.filter((f) => {
-      if (filter.dinnerOnly && !f.dinner_friendly) return false;
-      if (filter.category !== '全部' && f.category !== filter.category) return false;
-      return true;
-    });
-  } else {
-    displayFoods = foods.slice(0, 3);
+  // 預設完全收合以節省手機螢幕篇幅；點擊後才展開快篩列與完整小吃清單
+  if (!isExpanded) {
+    return `
+      <div class="food-drawer collapsed">
+        <button
+          type="button"
+          class="food-drawer-toggle"
+          data-action="toggle-food-drawer"
+          data-event-id="${esc(ev.id)}"
+          aria-expanded="false"
+        >
+          <span class="food-drawer-title">
+            🍜 周邊特色小吃 <span class="food-count">(共 ${foods.length} 間)</span>
+          </span>
+          <span class="drawer-chevron">展開查看 ▼</span>
+        </button>
+      </div>
+    `;
   }
 
-  const filterBarHtml = isExpanded
-    ? `
-      <div class="food-filter-bar">
-        <div class="food-cat-chips" role="group" aria-label="小吃類型篩選">
-          ${FOOD_CATEGORIES.map((cat) => {
-            const count =
-              cat === '全部'
-                ? foods.length
-                : foods.filter((f) => f.category === cat).length;
-            const active = filter.category === cat ? 'active' : '';
-            const label = cat === '全部' ? `全部 (${count})` : `${cat}`;
-            return `
-              <button
-                type="button"
-                class="food-cat-chip ${active}"
-                data-action="set-food-cat"
-                data-event-id="${esc(ev.id)}"
-                data-cat="${esc(cat)}"
-              >${esc(label)}</button>
-            `;
-          }).join('')}
-        </div>
-        <label class="food-dinner-check">
-          <input
-            type="checkbox"
-            data-action="toggle-food-dinner-only"
-            data-event-id="${esc(ev.id)}"
-            ${filter.dinnerOnly ? 'checked' : ''}
-          />
-          <span>僅看晚餐有開 (17:00後)</span>
-        </label>
+  const displayFoods = foods.filter((f) => {
+    if (filter.dinnerOnly && !f.dinner_friendly) return false;
+    if (filter.category !== '全部' && f.category !== filter.category) return false;
+    return true;
+  });
+
+  const filterBarHtml = `
+    <div class="food-filter-bar">
+      <div class="food-cat-chips" role="group" aria-label="小吃類型篩選">
+        ${FOOD_CATEGORIES.map((cat) => {
+          const count =
+            cat === '全部'
+              ? foods.length
+              : foods.filter((f) => f.category === cat).length;
+          const active = filter.category === cat ? 'active' : '';
+          const label = cat === '全部' ? `全部 (${count})` : `${cat}`;
+          return `
+            <button
+              type="button"
+              class="food-cat-chip ${active}"
+              data-action="set-food-cat"
+              data-event-id="${esc(ev.id)}"
+              data-cat="${esc(cat)}"
+            >${esc(label)}</button>
+          `;
+        }).join('')}
       </div>
-    `
-    : '';
+      <label class="food-dinner-check">
+        <input
+          type="checkbox"
+          data-action="toggle-food-dinner-only"
+          data-event-id="${esc(ev.id)}"
+          ${filter.dinnerOnly ? 'checked' : ''}
+        />
+        <span>僅看晚餐有開 (17:00後)</span>
+      </label>
+    </div>
+  `;
 
   const itemsHtml =
     displayFoods.length > 0
@@ -864,37 +882,28 @@ function renderFoodDrawerHtml(ev) {
           .join('')
       : `<div class="food-empty-filter">目前篩選條件下無符合的小吃，請切換分類或關閉晚餐限定。</div>`;
 
-  const hasMore = foods.length > 3;
-  const expandFooterHtml = hasMore
-    ? `
-      <button
-        type="button"
-        class="food-expand-footer-btn"
-        data-action="toggle-food-drawer"
-        data-event-id="${esc(ev.id)}"
-      >
-        ${isExpanded ? '收合至精選 3 間 ▲' : `展開全部 ${foods.length} 間周邊美食（含快篩） ▼`}
-      </button>
-    `
-    : '';
-
   return `
-    <div class="food-drawer ${isExpanded ? 'expanded' : ''}">
+    <div class="food-drawer expanded">
       <button
         type="button"
         class="food-drawer-toggle"
         data-action="toggle-food-drawer"
         data-event-id="${esc(ev.id)}"
-        aria-expanded="${isExpanded ? 'true' : 'false'}"
+        aria-expanded="true"
       >
         <span class="food-drawer-title">
           🍜 周邊特色小吃 <span class="food-count">(共 ${foods.length} 間)</span>
         </span>
-        <span class="drawer-chevron">${isExpanded ? '收合 ▲' : '快篩 / 全部 ▼'}</span>
+        <span class="drawer-chevron">收合 ▲</span>
       </button>
       ${filterBarHtml}
       <div class="food-drawer-list">${itemsHtml}</div>
-      ${expandFooterHtml}
+      <button
+        type="button"
+        class="food-expand-footer-btn"
+        data-action="toggle-food-drawer"
+        data-event-id="${esc(ev.id)}"
+      >收合周邊特色小吃 ▲</button>
     </div>
   `;
 }
@@ -1305,6 +1314,8 @@ function renderEventList() {
   const typeRank = { seasonal_festival: 0, weekend_only: 1, ongoing: 2 };
   filtered.sort((a, b) => (typeRank[a.event_type] ?? 9) - (typeRank[b.event_type] ?? 9));
 
+  const expiredCount = state.events.filter((e) => isEventExpired(e, new Date())).length;
+
   if (countEl) {
     let districtLabel = state.selectedCity;
     if (state.selectedDistrictKeys.length === 1) {
@@ -1314,7 +1325,11 @@ function renderEventList() {
       districtLabel = `已選 ${state.selectedDistrictKeys.length} 區`;
     }
     const totalShown = filtered.length + (fallbackFestivalCardHtml ? 1 : 0);
-    countEl.textContent = `找到 ${totalShown} 筆活動（${districtLabel}／${state.selectedDay}）`;
+    const expiredHint =
+      expiredCount > 0 && !state.showExpired
+        ? `｜已自動過濾 ${expiredCount} 筆過期活動`
+        : '';
+    countEl.textContent = `找到 ${totalShown} 筆活動（${districtLabel}／${state.selectedDay}）${expiredHint}`;
   }
 
   if (filtered.length === 0 && !fallbackFestivalCardHtml) {
@@ -1557,6 +1572,11 @@ function renderImportPreviews() {
                 </div>
                 <div class="preview-title">${esc(ev.title)}</div>
                 <div class="preview-sub">${esc(ev.day_tags.join('、'))}｜${esc(ev.time_text)}｜${esc(ev.venue)}</div>
+                ${
+                  isEventExpired(ev, new Date())
+                    ? '<div class="preview-url-warn">⚠️ 偵測到此活動檔期已過期，匯入後將自動隱藏（不干擾本週末清單）</div>'
+                    : ''
+                }
                 ${
                   ev.url_status === 'invalid_or_list'
                     ? `<div class="preview-url-warn">${

@@ -1,36 +1,37 @@
 :root {
-  --bg-base: #121417;
-  --bg-surface: #181c23;
-  --bg-elevated: #212731;
-  --bg-chip: #252c38;
-  --border-subtle: #2e3645;
-  --border-strong: #3e485c;
+  /* 沉穩成熟深岩板藍灰系（取代純黑，降低眼睛對比疲勞） */
+  --bg-base: #1b212c;
+  --bg-surface: #232b38;
+  --bg-elevated: #2c3646;
+  --bg-chip: #313d4f;
+  --border-subtle: #38455a;
+  --border-strong: #4a5a73;
 
-  --text-primary: #f5f7fa;
+  --text-primary: #f8fafc;
   --text-secondary: #cbd5e1;
-  --text-muted: #8b95a8;
+  --text-muted: #94a3b8;
 
-  /* 臺南市：古都磚紅系 */
+  /* 臺南市：古都磚紅系（與深岩板底協調的暖磚紅） */
   --tn-active-bg: #b83b2b;
   --tn-accent: #e05a47;
-  --tn-card-bg: #241917;
-  --tn-card-border: #4a2e2a;
+  --tn-card-bg: #2c2020;
+  --tn-card-border: #583834;
   --tn-badge-bg: #5c231b;
   --tn-badge-text: #ffdad4;
 
-  /* 高雄市：港都湛藍系 */
+  /* 高雄市：港都湛藍系（沉穩海港深藍） */
   --kh-active-bg: #1d6fa5;
   --kh-accent: #3898ec;
-  --kh-card-bg: #15202b;
-  --kh-card-border: #263b50;
+  --kh-card-bg: #1c2a3a;
+  --kh-card-border: #304a65;
   --kh-badge-bg: #193b5c;
   --kh-badge-text: #d1e9ff;
 
-  /* 嘉義市＆嘉義縣：阿里山翡翠綠系 */
+  /* 嘉義市＆嘉義縣：阿里山翡翠綠系（成熟森系墨綠） */
   --cy-active-bg: #217a54;
   --cy-accent: #34b37e;
-  --cy-card-bg: #15241d;
-  --cy-card-border: #254235;
+  --cy-card-bg: #1b2d26;
+  --cy-card-border: #2e5042;
   --cy-badge-bg: #1a4734;
   --cy-badge-text: #d1f7e5;
 
@@ -274,7 +275,7 @@ code {
   position: sticky;
   top: 0;
   z-index: 30;
-  background: rgba(17, 19, 23, 0.96);
+  background: rgba(27, 33, 44, 0.96);
   backdrop-filter: blur(10px);
   margin: 0 -14px;
   padding: 10px 14px 10px;
@@ -654,10 +655,10 @@ code {
   max-height: 60vh;
   display: flex;
   flex-direction: column;
-  background: #171b22;
+  background: #202734;
   border: 1.5px solid var(--border-strong);
   border-radius: var(--radius-lg);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
 
@@ -673,7 +674,7 @@ code {
 
 .dd-top-controls {
   padding: 10px 12px 8px;
-  background: #12151b;
+  background: #181e28;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -894,7 +895,7 @@ code {
 /* Sticky Bottom Confirmation Footer */
 .dd-footer {
   padding: 10px 12px;
-  background: #12151b;
+  background: #181e28;
   border-top: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
@@ -2257,7 +2258,7 @@ button:disabled {
   z-index: 40;
   height: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px));
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  background: rgba(20, 23, 29, 0.97);
+  background: rgba(24, 30, 40, 0.97);
   backdrop-filter: blur(12px);
   border-top: 1px solid var(--border-subtle);
   display: grid;
