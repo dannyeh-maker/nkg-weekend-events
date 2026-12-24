@@ -148,28 +148,44 @@ export function validateSourceUrl(rawUrl = '') {
 }
 
 /**
- * 情況 B：無網址或網址為首頁／列表頁時，組合高精準度 Google 直搜網址
- * 若 source_name 對應已知官方網域，自動帶入 site:該網域 "活動名稱"
+ * 情況 B：無網址或網址為首頁／列表頁時，組合高命中率 Google 直搜網址
+ * 避免使用過於嚴苛的 site: 與雙引號精確比對（容易查無結果或漏掉獨立活動官網），
+ * 改以「去符號活動名稱＋核心場地＋縣市＋活動關鍵字」確保第一頁即命中真實活動頁。
  */
 export function buildDirectSearchUrl(ev) {
-  const checked = validateSourceUrl(ev.source_url);
-  const mappedDomain = SOURCE_NAME_TO_DOMAIN[String(ev.source_name || '').trim()] || checked.domain || '';
-  const title = String(ev.title || '').trim();
-  const venue =
-    ev.venue && ev.venue !== '依現場公告為準'
-      ? String(ev.venue).split('・')[0].trim()
-      : '';
-  const cityShort = String(ev.city || '').replace(/市|縣/, '');
+  const cleanTitle = String(ev.title || '')
+    .replace(/[・•／/｜|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  let query = '';
-  if (mappedDomain) {
-    query = `site:${mappedDomain} "${title}"`;
-  } else if (venue) {
-    query = `"${title}" "${venue}" ${cityShort}`.trim();
-  } else {
-    query = `"${title}" ${ev.city || ''} ${ev.district || ''}`.trim();
+  const rawVenue =
+    ev.venue && ev.venue !== '依現場公告為準'
+      ? String(ev.venue).split(/[・（(]/)[0].trim()
+      : '';
+
+  const city = String(ev.city || '').trim();
+  const cityShort = city.replace(/市|縣/, '');
+
+  const parts = [cleanTitle];
+
+  // 若場地關鍵字尚未出現在標題中，再補充場地名稱
+  if (rawVenue && !cleanTitle.includes(rawVenue)) {
+    parts.push(rawVenue);
   }
 
+  // 若縣市尚未出現在標題中，補充縣市（如 臺南、高雄、嘉義）
+  if (cityShort && !cleanTitle.includes(cityShort) && !cleanTitle.includes(cityShort.replace('臺', '台'))) {
+    parts.push(city);
+  }
+
+  // 期間大型節慶加「官網 活動」，一般活動加「活動」提升官方頁面排序
+  if (ev.event_type === 'seasonal_festival') {
+    parts.push('官網 活動');
+  } else if (!cleanTitle.includes('活動') && !cleanTitle.includes('市集') && !cleanTitle.includes('展')) {
+    parts.push('活動');
+  }
+
+  const query = parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
   return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
 }
 
@@ -177,11 +193,17 @@ export function buildDirectSearchUrl(ev) {
  * 情況 A 輔助按鈕：備援 Google 搜尋 [活動標題] [場地] [縣市]
  */
 export function buildBackupSearchUrl(ev) {
-  const title = String(ev.title || '').trim();
+  const cleanTitle = String(ev.title || '')
+    .replace(/[・•／/｜|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const venue =
     ev.venue && ev.venue !== '依現場公告為準'
-      ? String(ev.venue).split('・')[0].trim()
+      ? String(ev.venue).split(/[・（(]/)[0].trim()
       : ev.district || '';
-  const query = [title, venue, ev.city || ''].filter(Boolean).join(' ').trim();
+  const parts = [cleanTitle];
+  if (venue && !cleanTitle.includes(venue)) parts.push(venue);
+  if (ev.city && !cleanTitle.includes(ev.city.replace(/市|縣/, ''))) parts.push(ev.city);
+  const query = parts.filter(Boolean).join(' ').trim();
   return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
 }
