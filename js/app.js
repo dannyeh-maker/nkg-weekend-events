@@ -38,8 +38,8 @@ import {
 } from './icsCalendarHelper.js';
 
 const STORAGE_KEYS = {
-  EVENTS: 'nkg_weekend_events_v6',
-  EVENTS_SOURCE: 'nkg_weekend_events_source_v6',
+  EVENTS: 'nkg_weekend_events_v7',
+  EVENTS_SOURCE: 'nkg_weekend_events_source_v7',
   FOODS: 'nkg_district_foods_v2',
   FOODS_SOURCE: 'nkg_district_foods_source_v2',
   PINNED: 'nkg_pinned_districts_v1',
@@ -58,6 +58,8 @@ const EVENT_TYPE_FILTERS = [
   { key: 'default', label: '全部' },
   { key: 'weekend_only', label: '本週末限定' },
   { key: 'seasonal_festival', label: '🎪 期間節慶/盛事' },
+  { key: 'arts_center', label: '🎭 藝文展演' },
+  { key: 'library', label: '📚 圖書館' },
   { key: 'include_ongoing', label: '含長期展覽' },
 ];
 
@@ -347,6 +349,8 @@ function getBaseFilteredEvents({ ignoreDistrict = false } = {}) {
     if (state.selectedTypeFilter === 'default' && ev.event_type === 'ongoing') return false;
     if (state.selectedTypeFilter === 'weekend_only' && ev.event_type !== 'weekend_only') return false;
     if (state.selectedTypeFilter === 'seasonal_festival' && ev.event_type !== 'seasonal_festival') return false;
+    if (state.selectedTypeFilter === 'arts_center' && ev.venue_category !== 'arts_center') return false;
+    if (state.selectedTypeFilter === 'library' && ev.venue_category !== 'library') return false;
 
     if (state.selectedDay !== '全部時段' && !ev.day_tags.includes(state.selectedDay)) {
       return false;
@@ -953,6 +957,13 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true,
         ? '<span class="badge badge-inferred" title="依地標自動推論行政區">地標推論</span>'
         : '';
 
+  const venueCatBadge =
+    ev.venue_category === 'library'
+      ? '<span class="badge badge-library">📚 圖書館</span>'
+      : ev.venue_category === 'arts_center'
+        ? '<span class="badge badge-arts">🎭 藝文展演</span>'
+        : '';
+
   const typeBadge = isFestival
     ? ''
     : isOngoing
@@ -980,6 +991,7 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true,
         <div class="card-location-row">
           <span class="badge badge-loc" data-city-theme="${cityTheme}">${esc(ev.city)}・${esc(ev.district)}</span>
           ${typeBadge}
+          ${venueCatBadge}
           ${confidenceBadge}
         </div>
         <div class="card-days-row">${dayTagsHtml}</div>

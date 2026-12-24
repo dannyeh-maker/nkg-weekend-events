@@ -1225,6 +1225,18 @@ code {
   border: 1px solid var(--ongoing-border);
 }
 
+.badge-arts {
+  background: rgba(167, 139, 250, 0.16);
+  color: #ddd6fe;
+  border: 1px solid rgba(167, 139, 250, 0.42);
+}
+
+.badge-library {
+  background: rgba(45, 212, 191, 0.15);
+  color: #99f6e4;
+  border: 1px solid rgba(45, 212, 191, 0.42);
+}
+
 .badge-inferred {
   background: rgba(167, 139, 250, 0.16);
   color: #c4b5fd;

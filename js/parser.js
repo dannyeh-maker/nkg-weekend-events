@@ -14,6 +14,20 @@ import {
 
 export { validateSourceUrl, buildDirectSearchUrl, buildBackupSearchUrl };
 
+function inferVenueCategory(raw) {
+  const explicit = String(raw.venue_category || '').trim();
+  if (explicit === 'arts_center' || explicit === 'library' || explicit === 'general') {
+    return explicit;
+  }
+  const combined = `${raw.title || ''} ${raw.venue || ''} ${raw.summary || ''}`;
+  if (/(圖書館|新總館|總圖|繪本中心|繪本劇場|親子共讀|說故事)/.test(combined)) {
+    return 'library';
+  }
+  if (/(藝文中心|文化中心|美術館|演藝廳|劇場|表演藝術中心|衛武營|十鼓|大東文化|音樂會|偶戲)/.test(combined)) {
+    return 'arts_center';
+  }
+  return 'general';
+}
 const VALID_DAY_TAGS = ['週五晚', '週六', '週日'];
 const VALID_CONFIDENCE = ['verified', 'inferred', 'unknown'];
 
@@ -133,6 +147,7 @@ export function normalizeEvent(raw, index = 0) {
   const event_type = VALID_EVENT_TYPES.includes(raw.event_type)
     ? raw.event_type
     : 'weekend_only';
+  const venue_category = inferVenueCategory(raw);
   const festival_period = String(raw.festival_period || '').trim();
   const weekend_highlight = String(raw.weekend_highlight || '').trim();
   const end_date = String(raw.end_date || '').trim() || extractEndDateYmd(festival_period);
@@ -165,6 +180,7 @@ export function normalizeEvent(raw, index = 0) {
     district,
     district_confidence,
     event_type,
+    venue_category,
     festival_period,
     weekend_highlight,
     end_date,
