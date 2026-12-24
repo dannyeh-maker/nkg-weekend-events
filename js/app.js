@@ -79,6 +79,8 @@ const state = {
   installBannerDismissed: false,
   isStandalone: false,
   isLineBrowser: false,
+  isIos: false,
+  isIosSafari: false,
 };
 
 // ===== LocalStorage Helpers =====
@@ -1580,7 +1582,9 @@ function renderReminderPanel() {
 
   if (notifStatus) {
     if (!('Notification' in window)) {
-      notifStatus.textContent = '此瀏覽器不支援 Notification API';
+      notifStatus.textContent = state.isIos && !state.isStandalone
+        ? 'iPhone 請先「加入主畫面」以 APP 開啟，或直接點上方 .ics 加入 Apple 行事曆'
+        : '此瀏覽器不支援 Notification API，建議使用 .ics 行事曆提醒';
     } else if (Notification.permission === 'granted') {
       notifStatus.textContent = '狀態：已授權（可即時測試）';
     } else if (Notification.permission === 'denied') {
@@ -1592,6 +1596,12 @@ function renderReminderPanel() {
 }
 
 function downloadTextFile(content, filename, mimeType) {
+  // iOS Safari 針對 .ics 直接以 data URI 開啟可喚起「加入 Apple 行事曆」原生畫面
+  if (state.isIos && filename.endsWith('.ics')) {
+    const dataUrl = `data:text/calendar;charset=utf-8,${encodeURIComponent(content)}`;
+    window.location.href = dataUrl;
+    return;
+  }
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1675,11 +1685,17 @@ function renderAll() {
   renderTabs();
 }
 
-// ===== PWA 安裝引導、Standalone 模式與 LINE 內建瀏覽器偵測 =====
+// ===== PWA 安裝引導、Standalone 模式、iOS Safari 與 LINE 內建瀏覽器偵測 =====
 function detectPwaEnvironment() {
+  const ua = navigator.userAgent || '';
   const standaloneMedia = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
   state.isStandalone = Boolean(standaloneMedia || window.navigator.standalone === true);
-  state.isLineBrowser = /Line\//i.test(navigator.userAgent || '');
+  state.isLineBrowser = /Line\//i.test(ua);
+  state.isIos =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  state.isIosSafari =
+    state.isIos && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|Line\/|FBAN|FBAV|Instagram/i.test(ua);
 }
 
 function renderPwaInstallUI() {
@@ -1699,30 +1715,49 @@ function renderPwaInstallUI() {
     return;
   }
 
-  // 1. 偵測到 LINE 內建瀏覽器：顯示明確圖文提示
+  // 1. 偵測到 LINE 內建瀏覽器：區分 iOS 與 Android 引導
   if (state.isLineBrowser) {
     banner.hidden = false;
     banner.className = 'install-banner is-line-warning';
-    banner.innerHTML = `
-      <div class="install-banner-top">
-        <div class="install-banner-title">⚠️ 偵測到您正在使用 LINE 內建瀏覽器</div>
-        <button type="button" class="banner-close-btn" data-action="dismiss-install-banner" aria-label="關閉提示">✕</button>
-      </div>
-      <p class="install-banner-desc">
-        LINE 瀏覽器會阻擋安裝桌面圖示。請點右上角「<strong>⋮</strong>」選擇「<strong>以預設瀏覽器（Chrome）開啟</strong>」即可一鍵安裝到手機桌面。
-      </p>
-      <div class="line-steps-row" aria-hidden="true">
-        <span class="line-step-pill">1. 點右上角 ⋮</span>
-        <span class="line-step-arrow">→</span>
-        <span class="line-step-pill">2. 以預設瀏覽器開啟</span>
-        <span class="line-step-arrow">→</span>
-        <span class="line-step-pill">3. 📲 一鍵安裝</span>
-      </div>
-    `;
+    if (state.isIos) {
+      banner.innerHTML = `
+        <div class="install-banner-top">
+          <div class="install-banner-title">⚠️ 偵測到您正在使用 iPhone LINE 內建瀏覽器</div>
+          <button type="button" class="banner-close-btn" data-action="dismiss-install-banner" aria-label="關閉提示">✕</button>
+        </div>
+        <p class="install-banner-desc">
+          請點右下角「<strong>分享／瀏覽器</strong>」圖示選擇「<strong>以 Safari 開啟</strong>」，再按底部「分享 ⬆️」→「加入主畫面」即可安裝成 iPhone APP。
+        </p>
+        <div class="line-steps-row" aria-hidden="true">
+          <span class="line-step-pill">1. 以 Safari 開啟</span>
+          <span class="line-step-arrow">→</span>
+          <span class="line-step-pill">2. 點底部 ⬆️ 分享</span>
+          <span class="line-step-arrow">→</span>
+          <span class="line-step-pill">3. 加入主畫面 ＋</span>
+        </div>
+      `;
+    } else {
+      banner.innerHTML = `
+        <div class="install-banner-top">
+          <div class="install-banner-title">⚠️ 偵測到您正在使用 LINE 內建瀏覽器</div>
+          <button type="button" class="banner-close-btn" data-action="dismiss-install-banner" aria-label="關閉提示">✕</button>
+        </div>
+        <p class="install-banner-desc">
+          LINE 瀏覽器會阻擋安裝桌面圖示。請點右上角「<strong>⋮</strong>」選擇「<strong>以預設瀏覽器（Chrome）開啟</strong>」即可一鍵安裝到手機桌面。
+        </p>
+        <div class="line-steps-row" aria-hidden="true">
+          <span class="line-step-pill">1. 點右上角 ⋮</span>
+          <span class="line-step-arrow">→</span>
+          <span class="line-step-pill">2. 以預設瀏覽器開啟</span>
+          <span class="line-step-arrow">→</span>
+          <span class="line-step-pill">3. 📲 一鍵安裝</span>
+        </div>
+      `;
+    }
     return;
   }
 
-  // 2. 瀏覽器觸發 beforeinstallprompt：顯示醒目一鍵安裝按鈕
+  // 2. Android / Chrome 觸發 beforeinstallprompt：顯示醒目一鍵安裝按鈕
   if (state.deferredInstallPrompt) {
     banner.hidden = false;
     banner.className = 'install-banner is-installable';
@@ -1731,6 +1766,33 @@ function renderPwaInstallUI() {
         📲 安裝成手機 APP（免開瀏覽器・支援離線）
       </button>
       <button type="button" class="banner-close-btn" data-action="dismiss-install-banner" aria-label="關閉安裝提示">✕</button>
+    `;
+    return;
+  }
+
+  // 3. iPhone / iPad（Safari 或 iOS Chrome）：顯示原生「加入主畫面」圖文引導
+  if (state.isIos) {
+    banner.hidden = false;
+    banner.className = 'install-banner is-ios-guide';
+    banner.innerHTML = `
+      <div class="install-banner-top">
+        <div class="install-banner-title">🍎 加入 iPhone 主畫面成 APP（全螢幕・支援離線）</div>
+        <button type="button" class="banner-close-btn" data-action="dismiss-install-banner" aria-label="關閉安裝提示">✕</button>
+      </div>
+      <p class="install-banner-desc">
+        ${
+          state.isIosSafari
+            ? '點擊 Safari 底部「<strong>分享 ⬆️</strong>」按鈕，往下滑選「<strong>加入主畫面 ＋</strong>」再按右上角「新增」即可像原生 APP 一樣使用。'
+            : '請點擊瀏覽器「<strong>分享 ⬆️</strong>」選擇「<strong>加入主畫面 ＋</strong>」，或改以 Safari 開啟後加入主畫面，即可全螢幕離線使用。'
+        }
+      </p>
+      <div class="line-steps-row" aria-hidden="true">
+        <span class="line-step-pill ios-pill">1. 點底部 ⬆️ 分享</span>
+        <span class="line-step-arrow">→</span>
+        <span class="line-step-pill ios-pill">2. 選「加入主畫面 ＋」</span>
+        <span class="line-step-arrow">→</span>
+        <span class="line-step-pill ios-pill">3. 點右上角「新增」</span>
+      </div>
     `;
     return;
   }
