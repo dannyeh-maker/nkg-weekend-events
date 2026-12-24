@@ -1,0 +1,2035 @@
+import {
+  CITIES,
+  DISTRICTS_BY_CITY,
+  DISTRICT_NEIGHBORS,
+  DEFAULT_PINNED_DISTRICTS,
+  UNKNOWN_DISTRICT,
+  normalizeText,
+  normalizeCity,
+  isValidDistrict,
+  getPinKey,
+} from './districts.js';
+import {
+  normalizeEvent,
+  parseImportInput,
+  normalizeFood,
+  parseFoodImportInput,
+  validateSourceUrl,
+  buildDirectSearchUrl,
+  buildBackupSearchUrl,
+} from './parser.js';
+import {
+  getNextReminder,
+  buildDeepLinkUrl,
+  generateSingleWeekIcs,
+  generateAnnualIcs,
+} from './reminderEngine.js';
+
+const STORAGE_KEYS = {
+  EVENTS: 'nkg_weekend_events_v4',
+  EVENTS_SOURCE: 'nkg_weekend_events_source_v4',
+  FOODS: 'nkg_district_foods_v2',
+  FOODS_SOURCE: 'nkg_district_foods_source_v2',
+  PINNED: 'nkg_pinned_districts_v1',
+  ITINERARY: 'nkg_itinerary_ids_v1',
+  DINNER_PLAN: 'nkg_dinner_plan_v1',
+  REMINDER_OVERRIDE: 'nkg_reminder_override_v1',
+  REMINDER_TARGET: 'nkg_reminder_target_v1',
+};
+
+const DAY_ORDER = ['週五晚', '週六', '週日'];
+const FOOD_CATEGORIES = ['全部', '正餐主食', '夜市點心', '甜品飲料'];
+
+const state = {
+  events: [],
+  foods: [],
+  holidays: [],
+  eventsSourceLabel: '預設活動檔',
+  foodsSourceLabel: '預設小吃庫',
+  activeTab: 'explore', // explore | itinerary | import
+  importModeTab: 'events', // events | foods | reminder
+  selectedCity: '全部',
+  selectedDistrict: null, // { city, district } | null
+  searchQuery: '',
+  selectedDay: '全部時段',
+  includeOngoing: false,
+  pinnedKeys: [],
+  itineraryIds: [],
+  dinnerPlan: { 週五晚: [], 週六: [], 週日: [] },
+  reminderOverride: null, // { base_friday, mode }
+  reminderTargetKey: '', // "臺南市::安南區" | ""
+  expandedFoodCards: new Set(),
+  foodDrawerFilters: new Map(), // eventId -> { category: '全部', dinnerOnly: false }
+  emptyDistrictNotice: null,
+  parsedEventPreview: null,
+  parsedFoodPreview: null,
+  deferredInstallPrompt: null,
+  installBannerDismissed: false,
+  isStandalone: false,
+  isLineBrowser: false,
+};
+
+// ===== LocalStorage Helpers =====
+function loadStorageJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveStorageJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    console.warn('localStorage 寫入失敗:', err);
+  }
+}
+
+function initUserPrefs() {
+  const savedPins = loadStorageJson(STORAGE_KEYS.PINNED, null);
+  if (Array.isArray(savedPins)) {
+    state.pinnedKeys = savedPins;
+  } else {
+    state.pinnedKeys = DEFAULT_PINNED_DISTRICTS.map((p) => getPinKey(p.city, p.district));
+    saveStorageJson(STORAGE_KEYS.PINNED, state.pinnedKeys);
+  }
+
+  const savedItinerary = loadStorageJson(STORAGE_KEYS.ITINERARY, []);
+  state.itineraryIds = Array.isArray(savedItinerary) ? savedItinerary : [];
+
+  const savedDinner = loadStorageJson(STORAGE_KEYS.DINNER_PLAN, null);
+  if (savedDinner && typeof savedDinner === 'object') {
+    state.dinnerPlan = {
+      週五晚: Array.isArray(savedDinner['週五晚']) ? savedDinner['週五晚'] : [],
+      週六: Array.isArray(savedDinner['週六']) ? savedDinner['週六'] : [],
+      週日: Array.isArray(savedDinner['週日']) ? savedDinner['週日'] : [],
+    };
+  }
+
+  state.reminderOverride = loadStorageJson(STORAGE_KEYS.REMINDER_OVERRIDE, null);
+  state.reminderTargetKey =
+    localStorage.getItem(STORAGE_KEYS.REMINDER_TARGET) ||
+    (state.pinnedKeys[0] || '臺南市::安南區');
+}
+
+async function loadHolidaysData() {
+  try {
+    const res = await fetch('./data/holidays.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.holidays = Array.isArray(data) ? data : [];
+  } catch (err) {
+    console.warn('載入假日表失敗，將使用預設週五 17:00 規則:', err);
+    state.holidays = [];
+  }
+}
+
+function applyDeepLinkFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const rawCity = params.get('city');
+  const rawDistrict = params.get('district');
+  const rawDay = params.get('day');
+  const rawTab = params.get('tab');
+  const rawSubtab = params.get('subtab');
+
+  const appliedNotes = [];
+
+  if (rawTab && ['explore', 'itinerary', 'import'].includes(rawTab)) {
+    state.activeTab = rawTab;
+  }
+  if (rawSubtab && ['events', 'foods', 'reminder'].includes(rawSubtab)) {
+    state.activeTab = 'import';
+    state.importModeTab = rawSubtab;
+  }
+
+  let matchedCity = '';
+  if (rawCity) {
+    matchedCity = normalizeCity(rawCity);
+    if (matchedCity) {
+      state.selectedCity = matchedCity;
+      appliedNotes.push(matchedCity);
+    }
+  }
+
+  if (rawDistrict) {
+    const normDist = normalizeText(rawDistrict);
+    if (matchedCity && isValidDistrict(matchedCity, normDist)) {
+      state.selectedDistrict = { city: matchedCity, district: normDist };
+      appliedNotes.push(normDist);
+    } else if (!matchedCity) {
+      for (const c of CITIES) {
+        if (isValidDistrict(c, normDist)) {
+          state.selectedCity = c;
+          state.selectedDistrict = { city: c, district: normDist };
+          appliedNotes.push(`${c}・${normDist}`);
+          break;
+        }
+      }
+    }
+  }
+
+  if (rawDay && ['全部時段', ...DAY_ORDER].includes(rawDay)) {
+    state.selectedDay = rawDay;
+    if (rawDay !== '全部時段') appliedNotes.push(rawDay);
+  }
+
+  if (appliedNotes.length > 0) {
+    setTimeout(() => {
+      showToast(`已透過提醒連結定位：${appliedNotes.join('・')}`);
+    }, 350);
+  }
+}
+
+async function loadEventsData(forceDefault = false) {
+  if (!forceDefault) {
+    const localEvents = loadStorageJson(STORAGE_KEYS.EVENTS, null);
+    if (Array.isArray(localEvents) && localEvents.length > 0) {
+      state.events = localEvents.map((e, i) => normalizeEvent(e, i));
+      state.eventsSourceLabel = localStorage.getItem(STORAGE_KEYS.EVENTS_SOURCE) || '本機匯入活動';
+      return;
+    }
+  }
+
+  try {
+    const res = await fetch('./data/weekend-events.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.events = Array.isArray(data) ? data.map((e, i) => normalizeEvent(e, i)) : [];
+    state.eventsSourceLabel = '預設活動檔';
+    if (forceDefault) {
+      localStorage.removeItem(STORAGE_KEYS.EVENTS);
+      localStorage.removeItem(STORAGE_KEYS.EVENTS_SOURCE);
+    }
+  } catch (err) {
+    console.error('載入活動資料失敗:', err);
+    showToast('無法讀取預設活動資料檔，請檢查網路或離線快取');
+  }
+}
+
+async function loadFoodsData(forceDefault = false) {
+  if (!forceDefault) {
+    const localFoods = loadStorageJson(STORAGE_KEYS.FOODS, null);
+    if (Array.isArray(localFoods) && localFoods.length > 0) {
+      state.foods = localFoods.map((f, i) => normalizeFood(f, i));
+      state.foodsSourceLabel = localStorage.getItem(STORAGE_KEYS.FOODS_SOURCE) || '本機匯入小吃';
+      return;
+    }
+  }
+
+  try {
+    const res = await fetch('./data/district-foods.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.foods = Array.isArray(data) ? data.map((f, i) => normalizeFood(f, i)) : [];
+    state.foodsSourceLabel = '預設小吃庫';
+    if (forceDefault) {
+      localStorage.removeItem(STORAGE_KEYS.FOODS);
+      localStorage.removeItem(STORAGE_KEYS.FOODS_SOURCE);
+    }
+  } catch (err) {
+    console.error('載入小吃資料失敗:', err);
+    showToast('無法讀取預設小吃資料檔，請檢查網路或離線快取');
+  }
+}
+
+// ===== Food Lookup for Events =====
+function scoreFoodPriority(food) {
+  let score = 0;
+  if (food.dinner_friendly) score += 10;
+  if (food.category === '正餐主食') score += 5;
+  else if (food.category === '夜市點心') score += 2;
+  return score;
+}
+
+function getFoodsForEvent(ev) {
+  const byId = new Map(state.foods.map((f) => [f.food_id, f]));
+  const result = [];
+  const seen = new Set();
+
+  if (Array.isArray(ev.nearby_food_ids) && ev.nearby_food_ids.length > 0) {
+    for (const id of ev.nearby_food_ids) {
+      const f = byId.get(id);
+      if (f && !seen.has(f.food_id)) {
+        result.push(f);
+        seen.add(f.food_id);
+      }
+    }
+  }
+
+  // 自動補齊同 city + district 的全部小吃（確保批次追加的新口袋名單即時出現）
+  for (const f of state.foods) {
+    if (f.city === ev.city && f.district === ev.district && !seen.has(f.food_id)) {
+      result.push(f);
+      seen.add(f.food_id);
+    }
+  }
+
+  // 預設優先排序：dinner_friendly: true 的正餐主食排最前面
+  return result.sort((a, b) => scoreFoodPriority(b) - scoreFoodPriority(a));
+}
+
+function getFoodDrawerFilter(eventId) {
+  return state.foodDrawerFilters.get(eventId) || { category: '全部', dinnerOnly: false };
+}
+
+function getTargetDinnerDay(ev) {
+  if (state.selectedDay !== '全部時段' && ev.day_tags.includes(state.selectedDay)) {
+    return state.selectedDay;
+  }
+  return ev.day_tags[0] || '週六';
+}
+
+// ===== Filtering Logic =====
+function getBaseFilteredEvents({ ignoreDistrict = false } = {}) {
+  const q = normalizeText(state.searchQuery).toLowerCase();
+
+  return state.events.filter((ev) => {
+    if (!state.includeOngoing && ev.event_type === 'ongoing') return false;
+
+    if (state.selectedDay !== '全部時段' && !ev.day_tags.includes(state.selectedDay)) {
+      return false;
+    }
+
+    if (state.selectedCity !== '全部' && ev.city !== state.selectedCity) {
+      return false;
+    }
+
+    if (!ignoreDistrict && state.selectedDistrict) {
+      if (
+        ev.city !== state.selectedDistrict.city ||
+        ev.district !== state.selectedDistrict.district
+      ) {
+        return false;
+      }
+    }
+
+    if (q) {
+      const nearbyFoods = getFoodsForEvent(ev);
+      const foodText = nearbyFoods
+        .map((f) => `${f.name} ${f.category} ${f.signature_dish}`)
+        .join(' ');
+      const haystack = normalizeText(
+        `${ev.title} ${ev.city} ${ev.district} ${ev.venue} ${ev.summary} ${ev.source_name} ${foodText}`
+      ).toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+
+    return true;
+  });
+}
+
+function getDistrictCounts() {
+  const eventsForCount = getBaseFilteredEvents({ ignoreDistrict: true });
+  const counts = new Map();
+  for (const ev of eventsForCount) {
+    const key = getPinKey(ev.city, ev.district);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return counts;
+}
+
+function getVisibleDistrictChips(counts) {
+  const q = normalizeText(state.searchQuery).toLowerCase();
+  const chips = [];
+  const seen = new Set();
+
+  const addChip = (city, district) => {
+    const key = getPinKey(city, district);
+    if (seen.has(key)) return;
+    seen.add(key);
+    const count = counts.get(key) || 0;
+    const isPinned = state.pinnedKeys.includes(key);
+    chips.push({ city, district, key, count, isPinned });
+  };
+
+  if (state.selectedCity === '全部') {
+    for (const key of state.pinnedKeys) {
+      const [city, district] = key.split('::');
+      if (city && district) addChip(city, district);
+    }
+    for (const ev of state.events) {
+      addChip(ev.city, ev.district);
+    }
+  } else {
+    const city = state.selectedCity;
+    const allDistricts = DISTRICTS_BY_CITY[city] || [];
+    for (const d of allDistricts) {
+      addChip(city, d);
+    }
+    if (counts.get(getPinKey(city, UNKNOWN_DISTRICT)) > 0) {
+      addChip(city, UNKNOWN_DISTRICT);
+    }
+  }
+
+  let filteredChips = chips;
+  if (q) {
+    const matched = chips.filter((c) =>
+      normalizeText(`${c.city}${c.district}`).toLowerCase().includes(q)
+    );
+    if (matched.length > 0) {
+      filteredChips = matched;
+    }
+  }
+
+  filteredChips.sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    if (a.isPinned && b.isPinned) {
+      return state.pinnedKeys.indexOf(a.key) - state.pinnedKeys.indexOf(b.key);
+    }
+    if ((a.count > 0) !== (b.count > 0)) return a.count > 0 ? -1 : 1;
+    if (b.count !== a.count) return b.count - a.count;
+    return 0;
+  });
+
+  return filteredChips;
+}
+
+function findNearbyRecommendations(city, district, counts) {
+  const neighborList = (DISTRICT_NEIGHBORS[city] && DISTRICT_NEIGHBORS[city][district]) || [];
+  const recs = [];
+  const used = new Set([district]);
+
+  for (const nb of neighborList) {
+    const c = counts.get(getPinKey(city, nb)) || 0;
+    if (c > 0 && !used.has(nb)) {
+      recs.push({ city, district: nb, count: c });
+      used.add(nb);
+    }
+  }
+
+  const cityDistricts = [...(DISTRICTS_BY_CITY[city] || []), UNKNOWN_DISTRICT];
+  for (const d of cityDistricts) {
+    if (used.has(d)) continue;
+    const c = counts.get(getPinKey(city, d)) || 0;
+    if (c > 0) {
+      recs.push({ city, district: d, count: c });
+      used.add(d);
+    }
+  }
+
+  return recs.slice(0, 5);
+}
+
+// ===== Toast & Escaping =====
+let toastTimer = null;
+function showToast(message) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.remove('show');
+  }, 2600);
+}
+
+function esc(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getCityTheme(city = '') {
+  if (city === '臺南市') return 'tainan';
+  if (city === '高雄市') return 'kaohsiung';
+  if (city === '嘉義市' || city === '嘉義縣') return 'chiayi';
+  return 'all';
+}
+
+function getTotalItineraryCount() {
+  const validEvents = state.itineraryIds.filter((id) =>
+    state.events.some((e) => e.id === id)
+  ).length;
+  const foodIds = new Set(state.foods.map((f) => f.food_id));
+  const validDinners = DAY_ORDER.reduce(
+    (sum, day) => sum + (state.dinnerPlan[day] || []).filter((fid) => foodIds.has(fid)).length,
+    0
+  );
+  return validEvents + validDinners;
+}
+
+// ===== Rendering =====
+function renderHeaderStats() {
+  const totalWeekend = state.events.filter((e) => e.event_type === 'weekend_only').length;
+  const totalOngoing = state.events.filter((e) => e.event_type === 'ongoing').length;
+  const metaEl = document.getElementById('header-meta');
+  if (metaEl) {
+    metaEl.textContent = `本週限定 ${totalWeekend} 場・檔期展 ${totalOngoing} 場・在地小吃 ${state.foods.length} 家`;
+  }
+
+  const badge = document.getElementById('nav-itinerary-badge');
+  if (badge) {
+    const count = getTotalItineraryCount();
+    badge.textContent = count > 0 ? String(count) : '';
+    badge.hidden = count === 0;
+  }
+}
+
+function renderCityPills() {
+  const container = document.getElementById('city-pills');
+  if (!container) return;
+
+  const cities = ['全部', ...CITIES];
+  container.innerHTML = cities
+    .map((city) => {
+      const active = state.selectedCity === city ? 'active' : '';
+      const theme = getCityTheme(city);
+      return `<button type="button" class="city-pill ${active}" data-city="${esc(city)}" data-city-theme="${theme}">${esc(city)}</button>`;
+    })
+    .join('');
+}
+
+function renderDistrictChips() {
+  const container = document.getElementById('district-chips');
+  if (!container) return;
+
+  const counts = getDistrictCounts();
+  const chips = getVisibleDistrictChips(counts);
+  const allSelected = !state.selectedDistrict;
+  const activeCityTheme = getCityTheme(state.selectedCity);
+
+  let html = `
+    <div class="district-chip-wrap ${allSelected ? 'active' : ''}" data-city-theme="${activeCityTheme}">
+      <button type="button" class="district-main-btn" data-action="clear-district">
+        <span>全區</span>
+      </button>
+    </div>
+  `;
+
+  html += chips
+    .map((chip) => {
+      const isSelected =
+        state.selectedDistrict &&
+        state.selectedDistrict.city === chip.city &&
+        state.selectedDistrict.district === chip.district;
+      const zeroClass = chip.count === 0 ? 'zero' : '';
+      const activeClass = isSelected ? 'active' : '';
+      const pinnedClass = chip.isPinned ? 'pinned' : '';
+      const chipTheme = getCityTheme(chip.city);
+      const cityPrefix =
+        state.selectedCity === '全部'
+          ? `<span class="chip-city">${esc(chip.city.slice(0, 2))}</span>`
+          : '';
+      return `
+        <div class="district-chip-wrap ${activeClass} ${zeroClass} ${pinnedClass}" data-city-theme="${chipTheme}">
+          <button
+            type="button"
+            class="district-main-btn"
+            data-action="select-district"
+            data-city="${esc(chip.city)}"
+            data-district="${esc(chip.district)}"
+            data-count="${chip.count}"
+          >
+            ${cityPrefix}
+            <span class="chip-name">${esc(chip.district)}</span>
+            <span class="chip-count">(${chip.count})</span>
+          </button>
+          <button
+            type="button"
+            class="pin-btn ${chip.isPinned ? 'is-pinned' : ''}"
+            data-action="toggle-pin"
+            data-city="${esc(chip.city)}"
+            data-district="${esc(chip.district)}"
+            title="${chip.isPinned ? '取消釘選' : '釘選置頂'}"
+            aria-label="${chip.isPinned ? '取消釘選' : '釘選置頂'} ${esc(chip.district)}"
+          >📌</button>
+        </div>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = html;
+}
+
+function renderTimeAndTypeFilters() {
+  const timeContainer = document.getElementById('time-chips');
+  if (timeContainer) {
+    const days = ['全部時段', ...DAY_ORDER];
+    timeContainer.innerHTML = days
+      .map((d) => {
+        const active = state.selectedDay === d ? 'active' : '';
+        return `<button type="button" class="time-chip ${active}" data-day="${esc(d)}">${esc(d)}</button>`;
+      })
+      .join('');
+  }
+
+  const toggle = document.getElementById('ongoing-toggle');
+  const toggleLabel = document.getElementById('ongoing-toggle-label');
+  if (toggle) toggle.checked = state.includeOngoing;
+  if (toggleLabel) {
+    toggleLabel.textContent = state.includeOngoing ? '顯示含檔期中展覽' : '只看本週末限定';
+  }
+}
+
+function renderEmptyDistrictBanner() {
+  const banner = document.getElementById('empty-district-banner');
+  if (!banner) return;
+
+  if (!state.emptyDistrictNotice) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    return;
+  }
+
+  const { city, district, recommendations } = state.emptyDistrictNotice;
+  const recHtml =
+    recommendations.length > 0
+      ? `
+        <div class="rec-label">推薦同縣市有活動的鄰近區域：</div>
+        <div class="rec-chips">
+          ${recommendations
+            .map(
+              (r) => `
+              <button
+                type="button"
+                class="rec-chip-btn"
+                data-action="jump-district"
+                data-city="${esc(r.city)}"
+                data-district="${esc(r.district)}"
+              >
+                ${esc(r.district)} <span>(${r.count})</span>
+              </button>`
+            )
+            .join('')}
+        </div>
+      `
+      : `<div class="rec-label">目前條件下「${esc(city)}」暫無其他登錄活動，可嘗試切換「顯示含檔期中展覽」或「全部時段」。</div>`;
+
+  banner.hidden = false;
+  banner.innerHTML = `
+    <div class="empty-banner-head">
+      <strong>「${esc(city)}・${esc(district)}」本週末無登錄活動</strong>
+      <button type="button" class="banner-close-btn" data-action="close-empty-banner" aria-label="關閉提示">✕</button>
+    </div>
+    ${recHtml}
+  `;
+}
+
+function renderFoodDrawerHtml(ev) {
+  const foods = getFoodsForEvent(ev);
+  if (foods.length === 0) return '';
+
+  const isExpanded = state.expandedFoodCards.has(ev.id);
+  const targetDay = getTargetDinnerDay(ev);
+  const filter = getFoodDrawerFilter(ev.id);
+
+  // 展開時套用分類晶片與晚餐開關；收合時預設顯示前 3 間精選（優先 dinner_friendly 正餐主食）
+  let displayFoods = foods;
+  if (isExpanded) {
+    displayFoods = foods.filter((f) => {
+      if (filter.dinnerOnly && !f.dinner_friendly) return false;
+      if (filter.category !== '全部' && f.category !== filter.category) return false;
+      return true;
+    });
+  } else {
+    displayFoods = foods.slice(0, 3);
+  }
+
+  const filterBarHtml = isExpanded
+    ? `
+      <div class="food-filter-bar">
+        <div class="food-cat-chips" role="group" aria-label="小吃類型篩選">
+          ${FOOD_CATEGORIES.map((cat) => {
+            const count =
+              cat === '全部'
+                ? foods.length
+                : foods.filter((f) => f.category === cat).length;
+            const active = filter.category === cat ? 'active' : '';
+            const label = cat === '全部' ? `全部 (${count})` : `${cat}`;
+            return `
+              <button
+                type="button"
+                class="food-cat-chip ${active}"
+                data-action="set-food-cat"
+                data-event-id="${esc(ev.id)}"
+                data-cat="${esc(cat)}"
+              >${esc(label)}</button>
+            `;
+          }).join('')}
+        </div>
+        <label class="food-dinner-check">
+          <input
+            type="checkbox"
+            data-action="toggle-food-dinner-only"
+            data-event-id="${esc(ev.id)}"
+            ${filter.dinnerOnly ? 'checked' : ''}
+          />
+          <span>僅看晚餐有開 (17:00後)</span>
+        </label>
+      </div>
+    `
+    : '';
+
+  const itemsHtml =
+    displayFoods.length > 0
+      ? displayFoods
+          .map((food) => {
+            const foodMapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(food.map_query || `${food.city}${food.district}${food.name}`)}`;
+            const isPlanned = (state.dinnerPlan[targetDay] || []).includes(food.food_id);
+
+            return `
+              <div class="food-item">
+                <div class="food-item-head">
+                  <div class="food-name-row">
+                    <strong class="food-name">${esc(food.name)}</strong>
+                    <span class="badge badge-food-cat">${esc(food.category)}</span>
+                    ${food.dinner_friendly ? '<span class="badge badge-dinner-ok">晚餐可吃</span>' : '<span class="badge badge-daytime">午間限定</span>'}
+                  </div>
+                </div>
+                <div class="food-dish">必點：${esc(food.signature_dish)}</div>
+                <div class="food-meta">🕒 ${esc(food.open_hours)}</div>
+                <div class="food-meta">🧭 ${esc(food.distance_note)}</div>
+                <div class="food-mini-actions">
+                  <a
+                    class="mini-btn mini-btn-nav"
+                    href="${esc(foodMapUrl)}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >📍 導航吃這家</a>
+                  <button
+                    type="button"
+                    class="mini-btn mini-btn-plan ${isPlanned ? 'planned' : ''}"
+                    data-action="toggle-dinner"
+                    data-food-id="${esc(food.food_id)}"
+                    data-day="${esc(targetDay)}"
+                  >${isPlanned ? `✓ 已排入${esc(targetDay)}晚餐` : '＋ 排入晚餐'}</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('')
+      : `<div class="food-empty-filter">目前篩選條件下無符合的小吃，請切換分類或關閉晚餐限定。</div>`;
+
+  const hasMore = foods.length > 3;
+  const expandFooterHtml = hasMore
+    ? `
+      <button
+        type="button"
+        class="food-expand-footer-btn"
+        data-action="toggle-food-drawer"
+        data-event-id="${esc(ev.id)}"
+      >
+        ${isExpanded ? '收合至精選 3 間 ▲' : `展開全部 ${foods.length} 間周邊美食（含快篩） ▼`}
+      </button>
+    `
+    : '';
+
+  return `
+    <div class="food-drawer ${isExpanded ? 'expanded' : ''}">
+      <button
+        type="button"
+        class="food-drawer-toggle"
+        data-action="toggle-food-drawer"
+        data-event-id="${esc(ev.id)}"
+        aria-expanded="${isExpanded ? 'true' : 'false'}"
+      >
+        <span class="food-drawer-title">
+          🍜 周邊特色小吃 <span class="food-count">(共 ${foods.length} 間)</span>
+        </span>
+        <span class="drawer-chevron">${isExpanded ? '收合 ▲' : '快篩 / 全部 ▼'}</span>
+      </button>
+      ${filterBarHtml}
+      <div class="food-drawer-list">${itemsHtml}</div>
+      ${expandFooterHtml}
+    </div>
+  `;
+}
+
+function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true } = {}) {
+  const isSaved = state.itineraryIds.includes(ev.id);
+  const isOngoing = ev.event_type === 'ongoing';
+  const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.map_query || ev.venue)}`;
+  const urlCheck = validateSourceUrl(ev.source_url);
+  const isValidDetail = urlCheck.status === 'valid_detail';
+
+  const sourceAreaHtml = isValidDetail
+    ? `
+      <div class="source-dual-group">
+        <a
+          class="action-btn btn-source is-direct"
+          href="${esc(ev.source_url)}"
+          target="_blank"
+          rel="noopener noreferrer"
+        >🔗 前往活動原頁</a>
+        <a
+          class="action-btn btn-backup-search"
+          href="${esc(buildBackupSearchUrl(ev))}"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="若原頁面臨時 404 或需登入，改用 Google 備援搜尋"
+        >🔍 備援搜尋</a>
+      </div>
+    `
+    : `
+      <a
+        class="action-btn btn-source is-search"
+        href="${esc(buildDirectSearchUrl(ev))}"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="透過 Google 精準直搜此活動詳情頁，避免 404 壞連結"
+      >🔍 直搜活動詳情</a>
+    `;
+
+  const confidenceBadge =
+    ev.district_confidence === 'unknown'
+      ? '<span class="badge badge-warn">待確認區</span>'
+      : ev.district_confidence === 'inferred'
+        ? '<span class="badge badge-inferred" title="依地標自動推論行政區">地標推論</span>'
+        : '';
+
+  const typeBadge = isOngoing
+    ? '<span class="badge badge-ongoing">檔期中常設展</span>'
+    : '<span class="badge badge-weekend">本週末限定</span>';
+
+  const dayTagsHtml = ev.day_tags
+    .map((tag) => `<span class="day-tag">${esc(tag)}</span>`)
+    .join('');
+  const cityTheme = getCityTheme(ev.city);
+
+  return `
+    <article class="event-card ${isOngoing ? 'is-ongoing' : 'is-weekend'}" data-city-theme="${cityTheme}">
+      <div class="card-top-meta">
+        <div class="card-location-row">
+          <span class="badge badge-loc" data-city-theme="${cityTheme}">${esc(ev.city)}・${esc(ev.district)}</span>
+          ${typeBadge}
+          ${confidenceBadge}
+        </div>
+        <div class="card-days-row">${dayTagsHtml}</div>
+      </div>
+
+      <h3 class="card-title">${esc(ev.title)}</h3>
+
+      <div class="card-info-line">
+        <span class="info-icon" aria-hidden="true">📍</span>
+        <span>${esc(ev.venue)}</span>
+      </div>
+      <div class="card-info-line">
+        <span class="info-icon" aria-hidden="true">🕒</span>
+        <span>${esc(ev.time_text)}</span>
+      </div>
+
+      <p class="card-summary">${esc(ev.summary)}</p>
+
+      ${showFoodDrawer ? renderFoodDrawerHtml(ev) : ''}
+
+      <div class="card-actions ${isValidDetail ? 'has-dual-source' : ''}">
+        <a
+          class="action-btn btn-nav"
+          href="${esc(mapUrl)}"
+          target="_blank"
+          rel="noopener noreferrer"
+        >🗺️ 活動導航</a>
+        ${sourceAreaHtml}
+        <button
+          type="button"
+          class="action-btn btn-save ${isSaved ? 'saved' : ''}"
+          data-action="toggle-itinerary"
+          data-id="${esc(ev.id)}"
+        >${compactRemove ? '✕ 移除活動' : isSaved ? '★ 已排入' : '★ 排入行程'}</button>
+      </div>
+    </article>
+  `;
+}
+
+function renderEventList() {
+  const listEl = document.getElementById('event-list');
+  const countEl = document.getElementById('result-count');
+  if (!listEl) return;
+
+  const filtered = getBaseFilteredEvents();
+
+  if (countEl) {
+    const districtLabel = state.selectedDistrict
+      ? `${state.selectedDistrict.city}・${state.selectedDistrict.district}`
+      : state.selectedCity;
+    countEl.textContent = `找到 ${filtered.length} 筆活動（${districtLabel}／${state.selectedDay}）`;
+  }
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">🌙</div>
+        <p class="empty-title">目前條件下沒有符合的週末活動</p>
+        <p class="empty-desc">可以清除關鍵字、切換其他行政區，或開啟「顯示含檔期中展覽」。</p>
+        <button type="button" class="secondary-btn" data-action="reset-filters">重設篩選條件</button>
+      </div>
+    `;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map((ev) => createEventCardHtml(ev)).join('');
+}
+
+function renderItineraryTab() {
+  const container = document.getElementById('itinerary-content');
+  if (!container) return;
+
+  const savedEvents = state.events.filter((ev) => state.itineraryIds.includes(ev.id));
+  const foodById = new Map(state.foods.map((f) => [f.food_id, f]));
+
+  const hasAnyDinner = DAY_ORDER.some((day) =>
+    (state.dinnerPlan[day] || []).some((fid) => foodById.has(fid))
+  );
+
+  if (savedEvents.length === 0 && !hasAnyDinner) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">⭐</div>
+        <p class="empty-title">尚未排入任何週末活動或晚餐</p>
+        <p class="empty-desc">在「探索活動」點擊「★ 排入行程」或展開周邊小吃點擊「＋ 排入晚餐」，這裡會自動依時段串接整理，並可一鍵複製貼到 LINE。</p>
+        <button type="button" class="primary-btn" data-action="go-explore">去探索本週末活動與美食</button>
+      </div>
+    `;
+    return;
+  }
+
+  const totalDinnerCount = DAY_ORDER.reduce(
+    (sum, day) => sum + (state.dinnerPlan[day] || []).filter((fid) => foodById.has(fid)).length,
+    0
+  );
+
+  const groupsHtml = DAY_ORDER.map((day) => {
+    const dayEvents = savedEvents.filter((ev) => ev.day_tags.includes(day));
+    const dayFoods = (state.dinnerPlan[day] || [])
+      .map((fid) => foodById.get(fid))
+      .filter(Boolean);
+
+    if (dayEvents.length === 0 && dayFoods.length === 0) return '';
+
+    const eventsHtml =
+      dayEvents.length > 0
+        ? `<div class="card-grid">${dayEvents
+            .map((ev) => createEventCardHtml(ev, { compactRemove: true, showFoodDrawer: false }))
+            .join('')}</div>`
+        : '';
+
+    const dinnerHtml =
+      dayFoods.length > 0
+        ? `
+          <div class="itinerary-dinner-block">
+            <div class="itinerary-dinner-title">🍜 ${esc(day)}晚餐／周邊小吃 (${dayFoods.length})</div>
+            <div class="itinerary-dinner-list">
+              ${dayFoods
+                .map((food) => {
+                  const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(food.map_query || `${food.city}${food.district}${food.name}`)}`;
+                  const foodTheme = getCityTheme(food.city);
+                  return `
+                    <div class="itinerary-dinner-card" data-city-theme="${foodTheme}">
+                      <div class="food-name-row">
+                        <strong class="food-name">${esc(food.name)}</strong>
+                        <span class="badge badge-loc" data-city-theme="${foodTheme}">${esc(food.city)}・${esc(food.district)}</span>
+                        <span class="badge badge-food-cat">${esc(food.category)}</span>
+                        ${food.dinner_friendly ? '<span class="badge badge-dinner-ok">晚餐可吃</span>' : ''}
+                      </div>
+                      <div class="food-dish">必點：${esc(food.signature_dish)}</div>
+                      <div class="food-meta">🕒 ${esc(food.open_hours)}｜🧭 ${esc(food.distance_note)}</div>
+                      <div class="food-mini-actions">
+                        <a class="mini-btn mini-btn-nav" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">📍 導航吃這家</a>
+                        <button
+                          type="button"
+                          class="mini-btn mini-btn-remove"
+                          data-action="toggle-dinner"
+                          data-food-id="${esc(food.food_id)}"
+                          data-day="${esc(day)}"
+                        >✕ 移除晚餐</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+    return `
+      <section class="itinerary-group">
+        <h3 class="group-heading">
+          <span class="group-dot"></span>
+          ${esc(day)}
+          <span class="group-count">(${dayEvents.length} 活動・${dayFoods.length} 晚餐)</span>
+        </h3>
+        ${eventsHtml}
+        ${dinnerHtml}
+      </section>
+    `;
+  }).join('');
+
+  container.innerHTML = `
+    <div class="itinerary-toolbar">
+      <div class="itinerary-summary">
+        已排入 <strong>${savedEvents.length}</strong> 場活動・<strong class="orange-num">${totalDinnerCount}</strong> 家晚餐小吃
+      </div>
+      <div class="itinerary-toolbar-btns">
+        <button type="button" class="primary-btn" data-action="copy-line-itinerary">📋 複製完整行程＋晚餐導航</button>
+        <button type="button" class="ghost-danger-btn" data-action="clear-itinerary">清空</button>
+      </div>
+    </div>
+    ${groupsHtml}
+  `;
+}
+
+function renderImportPreviews() {
+  // 1. 活動預覽
+  const evPreviewEl = document.getElementById('import-preview');
+  const evMergeBtn = document.getElementById('btn-import-merge');
+  const evOverwriteBtn = document.getElementById('btn-import-overwrite');
+  const parsedEv = state.parsedEventPreview;
+
+  if (evPreviewEl) {
+    if (!parsedEv || parsedEv.events.length === 0) {
+      evPreviewEl.hidden = !parsedEv;
+      evPreviewEl.innerHTML =
+        parsedEv && parsedEv.warnings.length > 0
+          ? `<div class="import-warning">${parsedEv.warnings.map(esc).join('<br>')}</div>`
+          : '';
+      if (evMergeBtn) evMergeBtn.disabled = true;
+      if (evOverwriteBtn) evOverwriteBtn.disabled = true;
+    } else {
+      if (evMergeBtn) evMergeBtn.disabled = false;
+      if (evOverwriteBtn) evOverwriteBtn.disabled = false;
+      const modeLabel = parsedEv.mode === 'json' ? 'JSON 陣列模式' : '純文字智慧轉檔模式';
+      const warningsHtml = parsedEv.warnings.length
+        ? `<div class="import-warning">${parsedEv.warnings.map(esc).join('<br>')}</div>`
+        : '';
+      evPreviewEl.hidden = false;
+      evPreviewEl.innerHTML = `
+        <div class="preview-header">已解析 <strong>${parsedEv.events.length}</strong> 筆活動（${modeLabel}）</div>
+        ${warningsHtml}
+        <div class="preview-list">
+          ${parsedEv.events
+            .map(
+              (ev) => `
+              <div class="preview-item">
+                <div class="preview-item-top">
+                  <span class="badge badge-loc" data-city-theme="${getCityTheme(ev.city)}">${esc(ev.city)}・${esc(ev.district)}</span>
+                  <span class="badge ${ev.event_type === 'ongoing' ? 'badge-ongoing' : 'badge-weekend'}">
+                    ${ev.event_type === 'ongoing' ? '檔期展' : '本週限定'}
+                  </span>
+                  ${
+                    ev.district_confidence === 'unknown'
+                      ? '<span class="badge badge-warn">待確認區</span>'
+                      : ev.district_confidence === 'inferred'
+                        ? '<span class="badge badge-inferred">地標推論</span>'
+                        : ''
+                  }
+                </div>
+                <div class="preview-title">${esc(ev.title)}</div>
+                <div class="preview-sub">${esc(ev.day_tags.join('、'))}｜${esc(ev.time_text)}｜${esc(ev.venue)}</div>
+                ${
+                  ev.url_status === 'invalid_or_list'
+                    ? `<div class="preview-url-warn">${
+                        ev.url_reason === 'list_page'
+                          ? '⚠️ 此網址為總列表／分類頁非單一活動，匯入後將自動轉為「直搜活動詳情」模式'
+                          : ev.url_reason === 'homepage'
+                            ? '⚠️ 此網址為首頁非內頁，建議替換為單篇網址或留空（自動轉為「直搜活動詳情」）'
+                            : 'ℹ️ 未填寫網址：已自動啟用「直搜活動詳情」精準搜尋按鈕（無 404 風險）'
+                      }</div>`
+                    : `<div class="preview-url-ok">✓ 已核對為單篇活動內頁（將顯示「前往活動原頁」＋「備援搜尋」）</div>`
+                }
+              </div>
+            `
+            )
+            .join('')}
+        </div>
+      `;
+    }
+  }
+
+  // 2. 小吃預覽
+  const foodPreviewEl = document.getElementById('food-import-preview');
+  const foodMergeBtn = document.getElementById('btn-food-import-merge');
+  const foodOverwriteBtn = document.getElementById('btn-food-import-overwrite');
+  const parsedFood = state.parsedFoodPreview;
+
+  if (foodPreviewEl) {
+    if (!parsedFood || parsedFood.foods.length === 0) {
+      foodPreviewEl.hidden = !parsedFood;
+      foodPreviewEl.innerHTML =
+        parsedFood && parsedFood.warnings.length > 0
+          ? `<div class="import-warning">${parsedFood.warnings.map(esc).join('<br>')}</div>`
+          : '';
+      if (foodMergeBtn) foodMergeBtn.disabled = true;
+      if (foodOverwriteBtn) foodOverwriteBtn.disabled = true;
+    } else {
+      if (foodMergeBtn) foodMergeBtn.disabled = false;
+      if (foodOverwriteBtn) foodOverwriteBtn.disabled = false;
+      const warningsHtml = parsedFood.warnings.length
+        ? `<div class="import-warning">${parsedFood.warnings.map(esc).join('<br>')}</div>`
+        : '';
+      foodPreviewEl.hidden = false;
+      foodPreviewEl.innerHTML = `
+        <div class="preview-header">已解析 <strong class="orange-num">${parsedFood.foods.length}</strong> 家行政區小吃</div>
+        ${warningsHtml}
+        <div class="preview-list">
+          ${parsedFood.foods
+            .map(
+              (f) => `
+              <div class="preview-item">
+                <div class="preview-item-top">
+                  <span class="badge badge-loc" data-city-theme="${getCityTheme(f.city)}">${esc(f.city)}・${esc(f.district)}</span>
+                  <span class="badge badge-food-cat">${esc(f.category)}</span>
+                  ${f.dinner_friendly ? '<span class="badge badge-dinner-ok">晚餐可吃</span>' : ''}
+                </div>
+                <div class="preview-title">${esc(f.name)}</div>
+                <div class="preview-sub">必點：${esc(f.signature_dish)}｜${esc(f.open_hours)}</div>
+              </div>
+            `
+            )
+            .join('')}
+        </div>
+      `;
+    }
+  }
+}
+
+function renderImportSubtabs() {
+  document.querySelectorAll('.import-subtab-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.importTab === state.importModeTab);
+  });
+  document.querySelectorAll('.import-subpanel').forEach((panel) => {
+    panel.hidden = panel.dataset.importPanel !== state.importModeTab;
+  });
+  if (state.importModeTab === 'reminder') {
+    renderReminderPanel();
+  }
+}
+
+function getReminderDeepLinkConfig() {
+  const key = state.reminderTargetKey || '';
+  if (!key) {
+    return {
+      label: '全部區域',
+      url: buildDeepLinkUrl(window.location.origin + window.location.pathname, {}),
+    };
+  }
+  const [city, district] = key.split('::');
+  const label = district ? `${city}・${district}` : city || '全部區域';
+  const url = buildDeepLinkUrl(window.location.origin + window.location.pathname, {
+    city,
+    district,
+  });
+  return { label, url };
+}
+
+function renderReminderBanner() {
+  const banner = document.getElementById('reminder-banner');
+  if (!banner) return;
+
+  const next = getNextReminder(state.holidays, state.reminderOverride, new Date(), '17:00');
+  banner.hidden = false;
+
+  const mainText = next.skipped
+    ? `本週提醒已停發（基準週五 ${next.base_friday}）`
+    : `下次提醒：${next.effective_date}（${next.weekday_label}）${next.effective_time}`;
+
+  const shiftBadge =
+    next.is_shifted && next.shift_reason
+      ? `<span class="reminder-shift-badge">${esc(next.shift_reason)}</span>`
+      : '';
+
+  banner.innerHTML = `
+    <div class="reminder-banner-content">
+      <div class="reminder-banner-main">
+        <span class="reminder-icon" aria-hidden="true">⏰</span>
+        <span>${esc(mainText)}</span>
+      </div>
+      ${shiftBadge}
+    </div>
+    <button type="button" class="reminder-banner-btn" data-action="open-reminder-settings">
+      設定 / .ics
+    </button>
+  `;
+}
+
+function renderReminderPanel() {
+  const detailEl = document.getElementById('reminder-detail-card');
+  const overrideSelect = document.getElementById('reminder-override-select');
+  const targetSelect = document.getElementById('reminder-target-select');
+  const previewCode = document.getElementById('reminder-deeplink-preview');
+  const weekBtn = document.getElementById('btn-download-week-ics');
+  const notifStatus = document.getElementById('notif-status-text');
+
+  const next = getNextReminder(state.holidays, state.reminderOverride, new Date(), '17:00');
+
+  if (detailEl) {
+    detailEl.innerHTML = `
+      <div class="reminder-detail-date">
+        ${
+          next.skipped
+            ? `⏸️ 本週停發（原基準週五 ${esc(next.base_friday)}）`
+            : `📅 ${esc(next.effective_date)}（${esc(next.weekday_label)}）${esc(next.effective_time)}`
+        }
+      </div>
+      <div class="reminder-detail-meta">原定每週五 17:00（基準週五：${esc(next.base_friday)}）</div>
+      ${
+        next.is_shifted && next.shift_reason
+          ? `<div class="reminder-shift-badge inline">${esc(next.shift_reason)}</div>`
+          : `<div class="reminder-normal-badge">✓ 照常於週五 17:00 提醒（無假日衝突）</div>`
+      }
+    `;
+  }
+
+  if (overrideSelect) {
+    const currentMode =
+      state.reminderOverride && state.reminderOverride.base_friday === next.base_friday
+        ? state.reminderOverride.mode
+        : 'auto';
+    overrideSelect.value = currentMode;
+  }
+
+  if (targetSelect) {
+    const options = [{ value: '', label: '全部區域（不限定行政區）' }];
+    const seen = new Set();
+    for (const pk of state.pinnedKeys) {
+      if (seen.has(pk)) continue;
+      seen.add(pk);
+      const [c, d] = pk.split('::');
+      options.push({ value: pk, label: `📌 ${c}・${d}（常用釘選區）` });
+    }
+    for (const c of CITIES) {
+      const k = `${c}::`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        options.push({ value: k, label: `${c}（全區）` });
+      }
+    }
+    targetSelect.innerHTML = options
+      .map(
+        (opt) =>
+          `<option value="${esc(opt.value)}" ${opt.value === state.reminderTargetKey ? 'selected' : ''}>${esc(opt.label)}</option>`
+      )
+      .join('');
+  }
+
+  const deepLinkCfg = getReminderDeepLinkConfig();
+  if (previewCode) {
+    previewCode.textContent = deepLinkCfg.url;
+  }
+  if (weekBtn) {
+    weekBtn.disabled = Boolean(next.skipped);
+  }
+
+  if (notifStatus) {
+    if (!('Notification' in window)) {
+      notifStatus.textContent = '此瀏覽器不支援 Notification API';
+    } else if (Notification.permission === 'granted') {
+      notifStatus.textContent = '狀態：已授權（可即時測試）';
+    } else if (Notification.permission === 'denied') {
+      notifStatus.textContent = '狀態：已封鎖（請至瀏覽器網站設定開啟）';
+    } else {
+      notifStatus.textContent = '狀態：尚未授權（點擊按鈕將請求權限）';
+    }
+  }
+}
+
+function downloadTextFile(content, filename, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function triggerTestNotification() {
+  if (!('Notification' in window)) {
+    showToast('目前瀏覽器不支援系統通知，請使用 .ics 行事曆提醒');
+    return;
+  }
+
+  let permission = Notification.permission;
+  if (permission === 'default') {
+    permission = await Notification.requestPermission();
+  }
+  renderReminderPanel();
+
+  if (permission !== 'granted') {
+    showToast('通知權限未開啟，建議下載 .ics 匯入行事曆確保準時提醒');
+    return;
+  }
+
+  const next = getNextReminder(state.holidays, state.reminderOverride, new Date(), '17:00');
+  const bodyText = next.skipped
+    ? '測試成功！本週已設為停發提醒。'
+    : `測試成功！下次提醒：${next.effective_date}（${next.weekday_label}）${next.effective_time}`;
+
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg && reg.showNotification) {
+      await reg.showNotification('南高嘉週末活動美食搜', {
+        body: bodyText,
+        icon: './icons/icon-192.png',
+      });
+    } else {
+      new Notification('南高嘉週末活動美食搜', {
+        body: bodyText,
+        icon: './icons/icon-192.png',
+      });
+    }
+    showToast('已發送前台測試通知！');
+  } catch {
+    showToast('通知發送受限，建議改用 .ics 行事曆提醒');
+  }
+}
+
+function renderTabs() {
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.hidden = panel.dataset.panel !== state.activeTab;
+  });
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    const isActive = btn.dataset.tab === state.activeTab;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-current', isActive ? 'page' : 'false');
+  });
+
+  if (state.activeTab === 'itinerary') {
+    renderItineraryTab();
+  }
+  if (state.activeTab === 'import') {
+    renderImportSubtabs();
+  }
+}
+
+function renderAll() {
+  renderHeaderStats();
+  renderPwaInstallUI();
+  renderReminderBanner();
+  renderCityPills();
+  renderDistrictChips();
+  renderTimeAndTypeFilters();
+  renderEmptyDistrictBanner();
+  renderEventList();
+  renderTabs();
+}
+
+// ===== PWA 安裝引導、Standalone 模式與 LINE 內建瀏覽器偵測 =====
+function detectPwaEnvironment() {
+  const standaloneMedia = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+  state.isStandalone = Boolean(standaloneMedia || window.navigator.standalone === true);
+  state.isLineBrowser = /Line\//i.test(navigator.userAgent || '');
+}
+
+function renderPwaInstallUI() {
+  const modeBadge = document.getElementById('pwa-mode-badge');
+  const banner = document.getElementById('install-banner');
+
+  if (modeBadge) {
+    modeBadge.hidden = !state.isStandalone;
+  }
+
+  if (!banner) return;
+
+  // 已在獨立 APP 模式開啟或使用者已手動關閉橫幅 -> 隱藏
+  if (state.isStandalone || state.installBannerDismissed) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    return;
+  }
+
+  // 1. 偵測到 LINE 內建瀏覽器：顯示明確圖文提示
+  if (state.isLineBrowser) {
+    banner.hidden = false;
+    banner.className = 'install-banner is-line-warning';
+    banner.innerHTML = `
+      <div class="install-banner-top">
+        <div class="install-banner-title">⚠️ 偵測到您正在使用 LINE 內建瀏覽器</div>
+        <button type="button" class="banner-close-btn" data-action="dismiss-install-banner" aria-label="關閉提示">✕</button>
+      </div>
+      <p class="install-banner-desc">
+        LINE 瀏覽器會阻擋安裝桌面圖示。請點右上角「<strong>⋮</strong>」選擇「<strong>以預設瀏覽器（Chrome）開啟</strong>」即可一鍵安裝到手機桌面。
+      </p>
+      <div class="line-steps-row" aria-hidden="true">
+        <span class="line-step-pill">1. 點右上角 ⋮</span>
+        <span class="line-step-arrow">→</span>
+        <span class="line-step-pill">2. 以預設瀏覽器開啟</span>
+        <span class="line-step-arrow">→</span>
+        <span class="line-step-pill">3. 📲 一鍵安裝</span>
+      </div>
+    `;
+    return;
+  }
+
+  // 2. 瀏覽器觸發 beforeinstallprompt：顯示醒目一鍵安裝按鈕
+  if (state.deferredInstallPrompt) {
+    banner.hidden = false;
+    banner.className = 'install-banner is-installable';
+    banner.innerHTML = `
+      <button type="button" class="install-cta-btn" data-action="trigger-pwa-install">
+        📲 安裝成手機 APP（免開瀏覽器・支援離線）
+      </button>
+      <button type="button" class="banner-close-btn" data-action="dismiss-install-banner" aria-label="關閉安裝提示">✕</button>
+    `;
+    return;
+  }
+
+  banner.hidden = true;
+  banner.innerHTML = '';
+}
+
+function bindPwaInstallEvents() {
+  detectPwaEnvironment();
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    renderPwaInstallUI();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    state.deferredInstallPrompt = null;
+    state.isStandalone = true;
+    renderPwaInstallUI();
+    showToast('🎉 已成功安裝「南高嘉週末搜」至手機桌面！');
+  });
+
+  const mediaQuery = window.matchMedia && window.matchMedia('(display-mode: standalone)');
+  if (mediaQuery && mediaQuery.addEventListener) {
+    mediaQuery.addEventListener('change', (e) => {
+      state.isStandalone = e.matches;
+      renderPwaInstallUI();
+    });
+  }
+}
+
+// ===== Actions =====
+function togglePin(city, district) {
+  const key = getPinKey(city, district);
+  const idx = state.pinnedKeys.indexOf(key);
+  if (idx >= 0) {
+    state.pinnedKeys.splice(idx, 1);
+    showToast(`已取消釘選「${district}」`);
+  } else {
+    state.pinnedKeys.unshift(key);
+    showToast(`已釘選「${city}・${district}」至最前`);
+  }
+  saveStorageJson(STORAGE_KEYS.PINNED, state.pinnedKeys);
+  renderDistrictChips();
+}
+
+function toggleItinerary(id) {
+  const idx = state.itineraryIds.indexOf(id);
+  if (idx >= 0) {
+    state.itineraryIds.splice(idx, 1);
+    showToast('已從我的週末行程移除活動');
+  } else {
+    state.itineraryIds.push(id);
+    showToast('★ 已排入我的週末行程');
+  }
+  saveStorageJson(STORAGE_KEYS.ITINERARY, state.itineraryIds);
+  renderHeaderStats();
+  renderEventList();
+  if (state.activeTab === 'itinerary') {
+    renderItineraryTab();
+  }
+}
+
+function toggleDinnerPlan(foodId, day) {
+  if (!DAY_ORDER.includes(day)) return;
+  const list = state.dinnerPlan[day] || [];
+  const idx = list.indexOf(foodId);
+  const food = state.foods.find((f) => f.food_id === foodId);
+  const foodName = food ? food.name : '小吃';
+
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    showToast(`已從${day}晚餐移除「${foodName}」`);
+  } else {
+    list.push(foodId);
+    showToast(`🍜 已將「${foodName}」排入${day}晚餐！`);
+  }
+  state.dinnerPlan[day] = list;
+  saveStorageJson(STORAGE_KEYS.DINNER_PLAN, state.dinnerPlan);
+  renderHeaderStats();
+  renderEventList();
+  if (state.activeTab === 'itinerary') {
+    renderItineraryTab();
+  }
+}
+
+function buildLineItineraryText() {
+  const savedEvents = state.events.filter((ev) => state.itineraryIds.includes(ev.id));
+  const foodById = new Map(state.foods.map((f) => [f.food_id, f]));
+  const lines = ['✨【南高嘉週末活動＋晚餐行程表】✨', ''];
+
+  for (const day of DAY_ORDER) {
+    const dayEvents = savedEvents.filter((ev) => ev.day_tags.includes(day));
+    const dayFoods = (state.dinnerPlan[day] || [])
+      .map((fid) => foodById.get(fid))
+      .filter(Boolean);
+
+    if (dayEvents.length === 0 && dayFoods.length === 0) continue;
+
+    lines.push(`📅 ${day}`);
+    dayEvents.forEach((ev, idx) => {
+      const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.map_query || ev.venue)}`;
+      lines.push(`${idx + 1}. [${ev.city}・${ev.district}] ${ev.title}`);
+      lines.push(`   🕒 ${ev.time_text}｜📍 ${ev.venue}`);
+      lines.push(`   💡 ${ev.summary}`);
+      lines.push(`   🗺️ 活動導航：${mapUrl}`);
+    });
+
+    if (dayFoods.length > 0) {
+      lines.push(`   🍜 ${day}晚餐／周邊小吃：`);
+      dayFoods.forEach((food) => {
+        const foodUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(food.map_query || `${food.city}${food.district}${food.name}`)}`;
+        lines.push(`   ・${food.name}（${food.signature_dish}）`);
+        lines.push(`     🕒 ${food.open_hours}｜🗺️ ${foodUrl}`);
+      });
+    }
+    lines.push('');
+  }
+
+  lines.push('— 由「南高嘉週末活動美食搜」整理');
+  return lines.join('\n');
+}
+
+async function copyLineItinerary() {
+  const text = buildLineItineraryText();
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('已複製完整行程＋晚餐導航連結，可直接貼到 LINE！');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    showToast('已複製完整行程＋晚餐導航連結，可直接貼到 LINE！');
+  }
+}
+
+function applyEventImport(mode) {
+  if (!state.parsedEventPreview || state.parsedEventPreview.events.length === 0) return;
+  const incoming = state.parsedEventPreview.events;
+
+  if (mode === 'overwrite') {
+    state.events = incoming;
+    state.eventsSourceLabel = '本機覆蓋活動';
+  } else {
+    const map = new Map(state.events.map((e) => [e.id, e]));
+    for (const ev of incoming) {
+      map.set(ev.id, ev);
+    }
+    state.events = Array.from(map.values());
+    state.eventsSourceLabel = '預設＋本機合併';
+  }
+
+  saveStorageJson(STORAGE_KEYS.EVENTS, state.events);
+  localStorage.setItem(STORAGE_KEYS.EVENTS_SOURCE, state.eventsSourceLabel);
+
+  const inputEl = document.getElementById('import-textarea');
+  if (inputEl) inputEl.value = '';
+  state.parsedEventPreview = null;
+  renderImportPreviews();
+
+  state.selectedDistrict = null;
+  state.emptyDistrictNotice = null;
+  state.activeTab = 'explore';
+  renderAll();
+  showToast(
+    mode === 'overwrite'
+      ? `已覆蓋為 ${incoming.length} 筆本週活動！`
+      : `已合併新增 ${incoming.length} 筆活動（共 ${state.events.length} 筆）！`
+  );
+}
+
+function applyFoodImport(mode) {
+  if (!state.parsedFoodPreview || state.parsedFoodPreview.foods.length === 0) return;
+  const incoming = state.parsedFoodPreview.foods;
+
+  if (mode === 'overwrite') {
+    state.foods = incoming;
+    state.foodsSourceLabel = '本機覆蓋小吃';
+  } else {
+    const map = new Map(state.foods.map((f) => [f.food_id, f]));
+    for (const f of incoming) {
+      map.set(f.food_id, f);
+    }
+    state.foods = Array.from(map.values());
+    state.foodsSourceLabel = '預設＋本機合併';
+  }
+
+  saveStorageJson(STORAGE_KEYS.FOODS, state.foods);
+  localStorage.setItem(STORAGE_KEYS.FOODS_SOURCE, state.foodsSourceLabel);
+
+  const inputEl = document.getElementById('food-import-textarea');
+  if (inputEl) inputEl.value = '';
+  state.parsedFoodPreview = null;
+  renderImportPreviews();
+
+  state.activeTab = 'explore';
+  renderAll();
+  showToast(
+    mode === 'overwrite'
+      ? `已覆蓋為 ${incoming.length} 家行政區小吃！`
+      : `已合併新增 ${incoming.length} 家小吃（共 ${state.foods.length} 家）！`
+  );
+}
+
+function downloadJsonFile(data, filename) {
+  const jsonStr = JSON.stringify(data, null, 2);
+  const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`已下載 ${filename}`);
+}
+
+// ===== Event Listeners =====
+function bindEvents() {
+  // 縣市快選
+  document.getElementById('city-pills')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.city-pill');
+    if (!btn) return;
+    state.selectedCity = btn.dataset.city;
+    state.selectedDistrict = null;
+    state.emptyDistrictNotice = null;
+    renderCityPills();
+    renderDistrictChips();
+    renderEmptyDistrictBanner();
+    renderEventList();
+  });
+
+  // 關鍵字搜尋（支援活動、區名、地標、小吃名稱與 台/臺 容錯）
+  const searchInput = document.getElementById('search-input');
+  const clearSearchBtn = document.getElementById('clear-search-btn');
+  searchInput?.addEventListener('input', (e) => {
+    state.searchQuery = e.target.value;
+    if (clearSearchBtn) clearSearchBtn.hidden = !state.searchQuery;
+    renderDistrictChips();
+    renderEventList();
+  });
+  clearSearchBtn?.addEventListener('click', () => {
+    state.searchQuery = '';
+    if (searchInput) searchInput.value = '';
+    clearSearchBtn.hidden = true;
+    renderDistrictChips();
+    renderEventList();
+  });
+
+  // 行政區快選與釘選
+  document.getElementById('district-chips')?.addEventListener('click', (e) => {
+    const pinBtn = e.target.closest('[data-action="toggle-pin"]');
+    if (pinBtn) {
+      e.stopPropagation();
+      togglePin(pinBtn.dataset.city, pinBtn.dataset.district);
+      return;
+    }
+
+    const clearBtn = e.target.closest('[data-action="clear-district"]');
+    if (clearBtn) {
+      state.selectedDistrict = null;
+      state.emptyDistrictNotice = null;
+      renderDistrictChips();
+      renderEmptyDistrictBanner();
+      renderEventList();
+      return;
+    }
+
+    const distBtn = e.target.closest('[data-action="select-district"]');
+    if (distBtn) {
+      const city = distBtn.dataset.city;
+      const district = distBtn.dataset.district;
+      const count = Number(distBtn.dataset.count || 0);
+
+      if (count === 0) {
+        const counts = getDistrictCounts();
+        const recommendations = findNearbyRecommendations(city, district, counts);
+        state.selectedDistrict = { city, district };
+        state.emptyDistrictNotice = { city, district, recommendations };
+        renderDistrictChips();
+        renderEmptyDistrictBanner();
+        renderEventList();
+        return;
+      }
+
+      if (
+        state.selectedDistrict &&
+        state.selectedDistrict.city === city &&
+        state.selectedDistrict.district === district
+      ) {
+        state.selectedDistrict = null;
+      } else {
+        state.selectedDistrict = { city, district };
+      }
+      state.emptyDistrictNotice = null;
+      renderDistrictChips();
+      renderEmptyDistrictBanner();
+      renderEventList();
+    }
+  });
+
+  // 0 活動區鄰近推薦跳轉
+  document.getElementById('empty-district-banner')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-action="close-empty-banner"]')) {
+      state.emptyDistrictNotice = null;
+      state.selectedDistrict = null;
+      renderDistrictChips();
+      renderEmptyDistrictBanner();
+      renderEventList();
+      return;
+    }
+    const jumpBtn = e.target.closest('[data-action="jump-district"]');
+    if (jumpBtn) {
+      state.selectedCity = jumpBtn.dataset.city;
+      state.selectedDistrict = {
+        city: jumpBtn.dataset.city,
+        district: jumpBtn.dataset.district,
+      };
+      state.emptyDistrictNotice = null;
+      renderCityPills();
+      renderDistrictChips();
+      renderEmptyDistrictBanner();
+      renderEventList();
+    }
+  });
+
+  // 時段篩選
+  document.getElementById('time-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.time-chip');
+    if (!btn) return;
+    state.selectedDay = btn.dataset.day;
+    state.emptyDistrictNotice = null;
+    renderTimeAndTypeFilters();
+    renderDistrictChips();
+    renderEmptyDistrictBanner();
+    renderEventList();
+  });
+
+  // 類型開關
+  document.getElementById('ongoing-toggle')?.addEventListener('change', (e) => {
+    state.includeOngoing = e.target.checked;
+    state.emptyDistrictNotice = null;
+    renderTimeAndTypeFilters();
+    renderDistrictChips();
+    renderEmptyDistrictBanner();
+    renderEventList();
+  });
+
+  // 卡片內「僅看晚餐有開 (17:00後)」勾選切換
+  document.body.addEventListener('change', (e) => {
+    const dinnerOnlyCb = e.target.closest('[data-action="toggle-food-dinner-only"]');
+    if (!dinnerOnlyCb) return;
+    const eventId = dinnerOnlyCb.dataset.eventId;
+    const cur = getFoodDrawerFilter(eventId);
+    state.foodDrawerFilters.set(eventId, { ...cur, dinnerOnly: dinnerOnlyCb.checked });
+    renderEventList();
+  });
+
+  // 全域代理：卡片折疊抽屜、收藏活動、排入晚餐、行程表動作
+  document.body.addEventListener('click', (e) => {
+    const drawerToggle = e.target.closest('[data-action="toggle-food-drawer"]');
+    if (drawerToggle) {
+      const eventId = drawerToggle.dataset.eventId;
+      if (state.expandedFoodCards.has(eventId)) {
+        state.expandedFoodCards.delete(eventId);
+      } else {
+        state.expandedFoodCards.add(eventId);
+      }
+      renderEventList();
+      return;
+    }
+
+    const foodCatBtn = e.target.closest('[data-action="set-food-cat"]');
+    if (foodCatBtn) {
+      const eventId = foodCatBtn.dataset.eventId;
+      const cur = getFoodDrawerFilter(eventId);
+      state.foodDrawerFilters.set(eventId, { ...cur, category: foodCatBtn.dataset.cat });
+      renderEventList();
+      return;
+    }
+
+    const dinnerBtn = e.target.closest('[data-action="toggle-dinner"]');
+    if (dinnerBtn) {
+      toggleDinnerPlan(dinnerBtn.dataset.foodId, dinnerBtn.dataset.day);
+      return;
+    }
+
+    const saveBtn = e.target.closest('[data-action="toggle-itinerary"]');
+    if (saveBtn) {
+      toggleItinerary(saveBtn.dataset.id);
+      return;
+    }
+
+    if (e.target.closest('[data-action="reset-filters"]')) {
+      state.selectedCity = '全部';
+      state.selectedDistrict = null;
+      state.searchQuery = '';
+      state.selectedDay = '全部時段';
+      state.emptyDistrictNotice = null;
+      if (searchInput) searchInput.value = '';
+      if (clearSearchBtn) clearSearchBtn.hidden = true;
+      renderAll();
+      return;
+    }
+
+    if (e.target.closest('[data-action="dismiss-install-banner"]')) {
+      state.installBannerDismissed = true;
+      renderPwaInstallUI();
+      return;
+    }
+
+    if (e.target.closest('[data-action="trigger-pwa-install"]')) {
+      const promptEvent = state.deferredInstallPrompt;
+      if (!promptEvent) return;
+      promptEvent.prompt();
+      promptEvent.userChoice.then((choice) => {
+        if (choice && choice.outcome === 'accepted') {
+          state.deferredInstallPrompt = null;
+          showToast('正在安裝至手機桌面…');
+        }
+        renderPwaInstallUI();
+      });
+      return;
+    }
+
+    if (e.target.closest('[data-action="open-reminder-settings"]')) {
+      state.activeTab = 'import';
+      state.importModeTab = 'reminder';
+      renderTabs();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      return;
+    }
+
+    if (e.target.closest('[data-action="go-explore"]')) {
+      state.activeTab = 'explore';
+      renderTabs();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      return;
+    }
+
+    if (e.target.closest('[data-action="copy-line-itinerary"]')) {
+      copyLineItinerary();
+      return;
+    }
+
+    if (e.target.closest('[data-action="clear-itinerary"]')) {
+      if (confirm('確定要清空「我的週末行程」所有活動與晚餐收藏嗎？')) {
+        state.itineraryIds = [];
+        state.dinnerPlan = { 週五晚: [], 週六: [], 週日: [] };
+        saveStorageJson(STORAGE_KEYS.ITINERARY, []);
+        saveStorageJson(STORAGE_KEYS.DINNER_PLAN, state.dinnerPlan);
+        renderHeaderStats();
+        renderEventList();
+        renderItineraryTab();
+        showToast('已清空我的行程與晚餐清單');
+      }
+    }
+  });
+
+  // 底部導覽列切換
+  document.querySelector('.bottom-nav')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.nav-btn');
+    if (!btn) return;
+    state.activeTab = btn.dataset.tab;
+    renderTabs();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  });
+
+  // 更新情報子分頁切換（活動 vs 小吃）
+  document.querySelector('.import-subtabs')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.import-subtab-btn');
+    if (!btn) return;
+    state.importModeTab = btn.dataset.importTab;
+    renderImportSubtabs();
+  });
+
+  // ===== 活動匯入／匯出／重置 =====
+  document.getElementById('btn-parse-preview')?.addEventListener('click', () => {
+    const raw = document.getElementById('import-textarea')?.value || '';
+    state.parsedEventPreview = parseImportInput(raw);
+    renderImportPreviews();
+  });
+
+  document.getElementById('btn-fill-sample')?.addEventListener('click', () => {
+    const ta = document.getElementById('import-textarea');
+    if (!ta) return;
+    ta.value = `奇美博物館週末草地音樂會
+時間：週六、週日 15:00 - 19:00
+地點：奇美博物館戶外草坪
+亮點：免費野餐聽弦樂四重奏與手作咖啡車
+https://www.chimeimuseum.org/events/list
+
+---
+
+駁二週末星光市集
+時間：週五晚 17:30 - 21:00
+地點：駁二大義倉庫
+亮點：港邊文創攤位與街頭藝人表演
+https://www.accupass.com/event/261225080012345678`;
+    state.parsedEventPreview = parseImportInput(ta.value);
+    renderImportPreviews();
+    showToast('已填入範例（含列表頁攔截與單篇內頁對照）');
+  });
+
+  document.getElementById('btn-import-merge')?.addEventListener('click', () => applyEventImport('merge'));
+  document.getElementById('btn-import-overwrite')?.addEventListener('click', () => {
+    if (confirm('確定要以本次解析結果「覆蓋」目前所有的本週活動資料嗎？')) {
+      applyEventImport('overwrite');
+    }
+  });
+  document.getElementById('btn-export-json')?.addEventListener('click', () =>
+    downloadJsonFile(state.events, 'weekend-events.json')
+  );
+  document.getElementById('btn-reset-default')?.addEventListener('click', async () => {
+    if (!confirm('確定要重置回預設的 weekend-events.json 嗎？')) return;
+    await loadEventsData(true);
+    state.selectedDistrict = null;
+    state.emptyDistrictNotice = null;
+    renderAll();
+    showToast('已重置回預設週末活動資料');
+  });
+
+  // ===== 小吃匯入／匯出／重置 =====
+  document.getElementById('btn-food-parse-preview')?.addEventListener('click', () => {
+    const raw = document.getElementById('food-import-textarea')?.value || '';
+    state.parsedFoodPreview = parseFoodImportInput(raw);
+    renderImportPreviews();
+  });
+
+  document.getElementById('btn-food-fill-sample')?.addEventListener('click', () => {
+    const ta = document.getElementById('food-import-textarea');
+    if (!ta) return;
+    ta.value = JSON.stringify(
+      [
+        {
+          food_id: 'food-tn-shanhua-custom-01',
+          name: '善化慈心老店乾意麵',
+          city: '台南市',
+          district: '善化區',
+          category: '正餐主食',
+          signature_dish: '豬油拌古早味乾意麵＋滷蛋（約$65）',
+          dinner_friendly: true,
+          open_hours: '11:00 - 20:00（週日公休）',
+          distance_note: '距善化糖廠車程約 6 分鐘',
+          map_query: '臺南市善化區中山路意麵',
+        },
+        {
+          food_id: 'food-tn-shanhua-custom-02',
+          name: '善化老街手洗愛玉粉圓冰',
+          city: '台南市',
+          district: '善化區',
+          category: '甜品飲料',
+          signature_dish: '檸檬愛玉粉圓冰（約$45）',
+          dinner_friendly: true,
+          open_hours: '12:00 - 21:00',
+          distance_note: '距善化糖廠車程約 5 分鐘',
+          map_query: '臺南市善化區中山路愛玉冰',
+        },
+      ],
+      null,
+      2
+    );
+    state.parsedFoodPreview = parseFoodImportInput(ta.value);
+    renderImportPreviews();
+    showToast('已填入 2 筆小吃 JSON 範例（自動將「台南」轉「臺南」）');
+  });
+
+  document.getElementById('btn-food-import-merge')?.addEventListener('click', () => applyFoodImport('merge'));
+  document.getElementById('btn-food-import-overwrite')?.addEventListener('click', () => {
+    if (confirm('確定要以本次解析結果「覆蓋」目前所有的行政區小吃資料嗎？')) {
+      applyFoodImport('overwrite');
+    }
+  });
+  document.getElementById('btn-export-foods-json')?.addEventListener('click', () =>
+    downloadJsonFile(state.foods, 'district-foods.json')
+  );
+  document.getElementById('btn-reset-foods-default')?.addEventListener('click', async () => {
+    if (!confirm('確定要重置回預設的 district-foods.json 嗎？')) return;
+    await loadFoodsData(true);
+    renderAll();
+    showToast('已重置回預設行政區小吃資料');
+  });
+
+  // ===== 週五提醒設定、.ics 匯出與通知測試 =====
+  document.getElementById('reminder-override-select')?.addEventListener('change', (e) => {
+    const mode = e.target.value;
+    const baseNext = getNextReminder(state.holidays, null, new Date(), '17:00');
+    if (mode === 'auto') {
+      state.reminderOverride = null;
+      localStorage.removeItem(STORAGE_KEYS.REMINDER_OVERRIDE);
+    } else {
+      state.reminderOverride = { base_friday: baseNext.base_friday, mode };
+      saveStorageJson(STORAGE_KEYS.REMINDER_OVERRIDE, state.reminderOverride);
+    }
+    renderReminderBanner();
+    renderReminderPanel();
+    showToast('已更新本週提醒排程規則');
+  });
+
+  document.getElementById('reminder-target-select')?.addEventListener('change', (e) => {
+    state.reminderTargetKey = e.target.value;
+    localStorage.setItem(STORAGE_KEYS.REMINDER_TARGET, state.reminderTargetKey);
+    renderReminderPanel();
+  });
+
+  document.getElementById('btn-copy-deeplink')?.addEventListener('click', async () => {
+    const { url } = getReminderDeepLinkConfig();
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('已複製快速定位連結！');
+    } catch {
+      showToast(url);
+    }
+  });
+
+  document.getElementById('btn-download-week-ics')?.addEventListener('click', () => {
+    const next = getNextReminder(state.holidays, state.reminderOverride, new Date(), '17:00');
+    if (next.skipped) {
+      showToast('本週提醒設為停發，無法匯出本週 .ics');
+      return;
+    }
+    const { label, url } = getReminderDeepLinkConfig();
+    const ics = generateSingleWeekIcs(next, url, label);
+    downloadTextFile(ics, `nkg-weekend-reminder-${next.effective_date}.ics`, 'text/calendar;charset=utf-8');
+    showToast(`已下載本週提醒（${next.effective_date} 17:00）.ics`);
+  });
+
+  document.getElementById('btn-download-year-ics')?.addEventListener('click', () => {
+    const { label, url } = getReminderDeepLinkConfig();
+    const ics = generateAnnualIcs(state.holidays, url, label, new Date(), '17:00');
+    downloadTextFile(ics, 'nkg-weekend-friday-reminders-annual.ics', 'text/calendar;charset=utf-8');
+    showToast('已匯出全年 52 週五 17:00（含假日自動移位）.ics');
+  });
+
+  document.getElementById('btn-test-notification')?.addEventListener('click', triggerTestNotification);
+}
+
+// ===== PWA Service Worker Registration =====
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch((err) => {
+        console.warn('Service Worker 註冊失敗:', err);
+      });
+    });
+  }
+}
+
+// ===== Bootstrap =====
+async function init() {
+  initUserPrefs();
+  bindPwaInstallEvents();
+  applyDeepLinkFromUrl();
+  bindEvents();
+  await Promise.all([loadEventsData(false), loadFoodsData(false), loadHolidaysData()]);
+  renderAll();
+  registerServiceWorker();
+}
+
+init();

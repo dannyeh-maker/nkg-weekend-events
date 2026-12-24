@@ -1,0 +1,112 @@
+[
+  {
+    "date": "2026-01-01",
+    "name": "元旦",
+    "policy": "advance"
+  },
+  {
+    "date": "2026-02-16",
+    "name": "農曆除夕",
+    "policy": "advance"
+  },
+  {
+    "date": "2026-02-20",
+    "name": "春節連假",
+    "policy": "skip"
+  },
+  {
+    "date": "2026-02-27",
+    "name": "和平紀念日補假",
+    "policy": "advance",
+    "override_date": "2026-02-26"
+  },
+  {
+    "date": "2026-04-03",
+    "name": "兒童節及清明連假",
+    "policy": "advance",
+    "override_date": "2026-04-02"
+  },
+  {
+    "date": "2026-05-01",
+    "name": "勞動節",
+    "policy": "advance",
+    "override_date": "2026-04-30"
+  },
+  {
+    "date": "2026-06-19",
+    "name": "端午節",
+    "policy": "advance",
+    "override_date": "2026-06-18"
+  },
+  {
+    "date": "2026-09-25",
+    "name": "中秋節",
+    "policy": "advance",
+    "override_date": "2026-09-24"
+  },
+  {
+    "date": "2026-10-09",
+    "name": "國慶日補假",
+    "policy": "advance",
+    "override_date": "2026-10-08"
+  },
+  {
+    "date": "2026-12-25",
+    "name": "行憲紀念日",
+    "policy": "advance",
+    "override_date": "2026-12-24"
+  },
+  {
+    "date": "2027-01-01",
+    "name": "元旦連假",
+    "policy": "advance",
+    "override_date": "2026-12-31"
+  },
+  {
+    "date": "2027-02-05",
+    "name": "農曆除夕",
+    "policy": "advance",
+    "override_date": "2027-02-04"
+  },
+  {
+    "date": "2027-02-12",
+    "name": "春節連假",
+    "policy": "skip"
+  },
+  {
+    "date": "2027-02-26",
+    "name": "和平紀念日補假",
+    "policy": "advance",
+    "override_date": "2027-02-25"
+  },
+  {
+    "date": "2027-04-02",
+    "name": "兒童節及清明連假",
+    "policy": "advance",
+    "override_date": "2027-04-01"
+  },
+  {
+    "date": "2027-04-30",
+    "name": "勞動節補假",
+    "policy": "advance",
+    "override_date": "2027-04-29"
+  },
+  {
+    "date": "2027-06-11",
+    "name": "端午節連假",
+    "policy": "delay",
+    "override_date": "2027-06-14"
+  },
+  {
+    "date": "2027-09-17",
+    "name": "中秋節連假",
+    "policy": "advance",
+    "override_date": "2027-09-16"
+  },
+  {
+    "date": "2027-10-08",
+    "name": "國慶日連假",
+    "policy": "advance",
+    "override_date": "2027-10-07"
+  }
+]

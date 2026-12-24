@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#121417" />
+  <meta name="description" content="每週五晚間快搜臺南、高雄、嘉義各行政區週末限定活動與周邊晚餐小吃" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="南高嘉週末搜" />
+  <title>南高嘉週末活動美食搜｜臺南・高雄・嘉義週末活動＋周邊晚餐快搜</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-row">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <h1>南高嘉週末活動美食搜</h1>
+        <span id="pwa-mode-badge" class="pwa-mode-badge" hidden>📱 已安裝 APP 模式</span>
+      </div>
+      <div id="header-meta" class="header-meta">載入本週末活動與小吃庫中…</div>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- PWA 安裝引導／LINE 內建瀏覽器提示橫幅 -->
+    <div id="install-banner" class="install-banner" hidden></div>
+
+    <!-- 提醒狀態橫幅（顯示下次週五提醒與假日移位原因） -->
+    <div id="reminder-banner" class="reminder-banner" hidden></div>
+
+    <!-- 分頁 1：探索活動 -->
+    <section class="tab-panel" data-panel="explore">
+      <div class="sticky-filters">
+        <!-- 縣市快選按鈕列 -->
+        <div id="city-pills" class="city-pills" role="tablist" aria-label="縣市快選"></div>
+
+        <!-- 行政區／地標／活動／小吃關鍵字即時搜尋 -->
+        <div class="search-row">
+          <span class="search-icon" aria-hidden="true">🔍</span>
+          <input
+            id="search-input"
+            type="search"
+            class="search-input"
+            placeholder="搜區名、地標、活動或小吃（例：台南、善化糖廠、鴨肉珍）"
+            autocomplete="off"
+          />
+          <button
+            id="clear-search-btn"
+            type="button"
+            class="clear-search-btn"
+            aria-label="清除搜尋"
+            hidden
+          >✕</button>
+        </div>
+
+        <!-- 行政區快選標籤（支援釘選置頂與活動數徽章） -->
+        <div class="district-bar-header">
+          <span class="bar-hint">📌 常用區置頂・點擊圖釘可釘選</span>
+        </div>
+        <div id="district-chips" class="district-chips" aria-label="行政區快選"></div>
+
+        <!-- 時段與類型過濾晶片 -->
+        <div class="subfilter-row">
+          <div id="time-chips" class="time-chips" role="group" aria-label="時段篩選"></div>
+          <label class="toggle-pill" for="ongoing-toggle">
+            <input id="ongoing-toggle" type="checkbox" />
+            <span class="toggle-slider" aria-hidden="true"></span>
+            <span id="ongoing-toggle-label" class="toggle-text">只看本週末限定</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- 0 活動行政區提示與鄰近推薦 -->
+      <div id="empty-district-banner" class="empty-district-banner" hidden></div>
+
+      <!-- 結果數量與活動卡片列表 -->
+      <div class="results-bar">
+        <span id="result-count" class="result-count"></span>
+      </div>
+      <div id="event-list" class="card-grid" aria-live="polite"></div>
+    </section>
+
+    <!-- 分頁 2：我的行程 -->
+    <section class="tab-panel" data-panel="itinerary" hidden>
+      <div class="panel-intro">
+        <h2>⭐ 我的週末行程＋晚餐</h2>
+        <p>自動依「週五晚／週六／週日」分組，同日活動下方直接串接你加入的晚餐口袋名單，可一鍵複製完整導航連結貼到 LINE。</p>
+      </div>
+      <div id="itinerary-content"></div>
+    </section>
+
+    <!-- 分頁 3：更新情報 -->
+    <section class="tab-panel" data-panel="import" hidden>
+      <div class="panel-intro">
+        <h2>📥 更新本週末活動與小吃庫</h2>
+        <p>支援分別貼上更新「週末活動（JSON 或純文字公告）」與「行政區小吃（JSON）」，即時寫入瀏覽器 <code>localStorage</code> 並可匯出 JSON 備份。</p>
+      </div>
+
+      <div class="import-subtabs three-cols" role="tablist" aria-label="資料與提醒設定切換">
+        <button type="button" class="import-subtab-btn active" data-import-tab="events">
+          📅 週末活動
+        </button>
+        <button type="button" class="import-subtab-btn" data-import-tab="foods">
+          🍜 行政區小吃
+        </button>
+        <button type="button" class="import-subtab-btn" data-import-tab="reminder">
+          ⏰ 週五提醒
+        </button>
+      </div>
+
+      <!-- 子分頁 A：週末活動匯入 -->
+      <div class="import-subpanel" data-import-panel="events">
+        <div class="import-box">
+          <div class="import-box-head">
+            <label for="import-textarea">貼上活動 JSON 陣列或純文字公告</label>
+            <button id="btn-fill-sample" type="button" class="text-link-btn">填入範例</button>
+          </div>
+          <p class="import-url-tip">
+            💡 貼上網址時，請務必貼上「點進該活動後的單篇網址」；若不確定網址，請直接留空，系統會自動產生精準搜尋直達按鈕，絕不產生 404 壞連結。
+          </p>
+          <textarea
+            id="import-textarea"
+            class="import-textarea"
+            rows="7"
+            placeholder="可直接貼上 JSON 陣列，或貼上公告文字（多筆請空行或 --- 分隔）..."
+          ></textarea>
+
+          <div class="import-actions-row">
+            <button id="btn-parse-preview" type="button" class="primary-btn full-width">
+              ⚡ 解析並預覽活動
+            </button>
+          </div>
+
+          <div id="import-preview" class="import-preview" hidden></div>
+
+          <div class="import-commit-row">
+            <button id="btn-import-merge" type="button" class="secondary-btn" disabled>
+              ＋ 合併新增活動
+            </button>
+            <button id="btn-import-overwrite" type="button" class="warn-btn" disabled>
+              ↻ 覆蓋本週活動
+            </button>
+          </div>
+        </div>
+
+        <div class="backup-box">
+          <h3>📦 活動資料備份與還原</h3>
+          <p>下載後可覆蓋專案內的 <code>data/weekend-events.json</code>。</p>
+          <div class="backup-actions">
+            <button id="btn-export-json" type="button" class="secondary-btn">
+              ⬇ 匯出 weekend-events.json
+            </button>
+            <button id="btn-reset-default" type="button" class="ghost-danger-btn">
+              ↺ 重置預設活動
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子分頁 B：行政區小吃匯入 -->
+      <div class="import-subpanel" data-import-panel="foods" hidden>
+        <div class="import-box food-import-box">
+          <div class="import-box-head">
+            <label for="food-import-textarea">貼上行政區小吃 JSON 陣列</label>
+            <button id="btn-food-fill-sample" type="button" class="text-link-btn orange-link">填入小吃 JSON 範例</button>
+          </div>
+          <textarea
+            id="food-import-textarea"
+            class="import-textarea"
+            rows="7"
+            placeholder="請貼上符合 district-foods.json 欄位的 JSON 陣列（支援「台/臺」自動轉換）..."
+          ></textarea>
+
+          <div class="import-actions-row">
+            <button id="btn-food-parse-preview" type="button" class="orange-primary-btn full-width">
+              🍜 解析並預覽小吃名單
+            </button>
+          </div>
+
+          <div id="food-import-preview" class="import-preview" hidden></div>
+
+          <div class="import-commit-row">
+            <button id="btn-food-import-merge" type="button" class="secondary-btn" disabled>
+              ＋ 批次追加小吃（保留舊名單）
+            </button>
+            <button id="btn-food-import-overwrite" type="button" class="warn-btn" disabled>
+              ↻ 覆蓋小吃庫
+            </button>
+          </div>
+        </div>
+
+        <div class="backup-box">
+          <h3>📦 小吃庫備份與還原</h3>
+          <p>下載後可覆蓋專案內的 <code>data/district-foods.json</code>。</p>
+          <div class="backup-actions">
+            <button id="btn-export-foods-json" type="button" class="secondary-btn">
+              ⬇ 匯出 district-foods.json
+            </button>
+            <button id="btn-reset-foods-default" type="button" class="ghost-danger-btn">
+              ↺ 重置預設小吃庫
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子分頁 C：每週五 17:00 提醒設定與 .ics 匯出 -->
+      <div class="import-subpanel" data-import-panel="reminder" hidden>
+        <div class="import-box reminder-panel-box">
+          <h3>⏰ 每週五 17:00 提醒狀態</h3>
+          <div id="reminder-detail-card" class="reminder-detail-card"></div>
+
+          <div class="reminder-field">
+            <label for="reminder-override-select">本週手動改期覆寫（遇未列入補班／放假時使用）</label>
+            <select id="reminder-override-select" class="reminder-select">
+              <option value="auto">自動（依台灣國定假日表 holidays.json）</option>
+              <option value="advance">手動提前（移至前一工作日 17:00）</option>
+              <option value="delay">手動延後（移至次一工作日 17:00）</option>
+              <option value="normal">手動照常（維持本週五 17:00）</option>
+              <option value="skip">手動停發（本週不提醒）</option>
+            </select>
+          </div>
+
+          <div class="reminder-field">
+            <label for="reminder-target-select">提醒連結快速定位區域（寫入 .ics 活動說明）</label>
+            <select id="reminder-target-select" class="reminder-select"></select>
+            <div class="deeplink-preview-row">
+              <code id="reminder-deeplink-preview" class="deeplink-code"></code>
+              <button id="btn-copy-deeplink" type="button" class="text-link-btn">複製連結</button>
+            </div>
+          </div>
+
+          <div class="ics-actions">
+            <button id="btn-download-week-ics" type="button" class="primary-btn">
+              📥 下載本週提醒 .ics
+            </button>
+            <button id="btn-download-year-ics" type="button" class="secondary-btn">
+              📆 匯出全年週五 17:00 提醒 .ics
+            </button>
+          </div>
+        </div>
+
+        <div class="backup-box">
+          <h3>🔔 瀏覽器通知測試（前台輔助）</h3>
+          <p class="notif-disclaimer">
+            ⚠️ <strong>行動裝置提醒建議</strong>：手機瀏覽器背景計時器易遭系統休眠中斷，建議優先匯入上方 <code>.ics</code> 至 Google / Apple 行事曆或搭配系統鬧鐘以確保準時；下方按鈕僅作前台通知授權測試。
+          </p>
+          <div class="backup-actions">
+            <button id="btn-test-notification" type="button" class="secondary-btn">
+              🔔 測試通知權限
+            </button>
+            <span id="notif-status-text" class="notif-status-text"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 底部固定 3 分頁導覽列 -->
+  <nav class="bottom-nav" aria-label="主導覽列">
+    <button type="button" class="nav-btn active" data-tab="explore" aria-current="page">
+      <span class="nav-icon" aria-hidden="true">🧭</span>
+      <span class="nav-label">探索活動</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="itinerary">
+      <span class="nav-icon" aria-hidden="true">⭐</span>
+      <span class="nav-label">我的行程</span>
+      <span id="nav-itinerary-badge" class="nav-badge" hidden></span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="import">
+      <span class="nav-icon" aria-hidden="true">📥</span>
+      <span class="nav-label">更新情報</span>
+    </button>
+  </nav>
+
+  <!-- 浮動提示訊息 -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

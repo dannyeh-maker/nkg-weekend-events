@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#111317"/>
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="#181c23" stroke="#f59e0b" stroke-width="14"/>
+  <!-- Map pin silhouette in amber gold -->
+  <path d="M256 98c-66.3 0-120 53.7-120 120 0 88.4 106.4 185.6 111 189.7 5.1 4.6 12.9 4.6 18 0 4.6-4.1 111-101.3 111-189.7 0-66.3-53.7-120-120-120z" fill="#f59e0b"/>
+  <circle cx="256" cy="214" r="46" fill="#111317"/>
+  <!-- Sparkle accent -->
+  <circle cx="378" cy="134" r="14" fill="#fbbf24"/>
+</svg>
