@@ -1829,6 +1829,235 @@ button:disabled {
   justify-content: center;
 }
 
+/* ===== Monthly Annual Festivals Capsule Bar & Modal ===== */
+.monthly-festivals-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+}
+
+.monthly-fest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.monthly-fest-title {
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: #fde68a;
+}
+
+.annual-table-btn {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.festival-capsules {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  padding-bottom: 4px;
+}
+
+.festival-capsule {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  transition: transform 0.1s ease, box-shadow 0.15s ease;
+}
+
+.festival-capsule[data-city-theme="tainan"] {
+  background: var(--tn-card-bg);
+  border-color: var(--tn-accent);
+  color: var(--tn-badge-text);
+}
+
+.festival-capsule[data-city-theme="kaohsiung"] {
+  background: var(--kh-card-bg);
+  border-color: var(--kh-accent);
+  color: var(--kh-badge-text);
+}
+
+.festival-capsule[data-city-theme="chiayi"] {
+  background: var(--cy-card-bg);
+  border-color: var(--cy-accent);
+  color: var(--cy-badge-text);
+}
+
+.festival-capsule.active {
+  box-shadow: 0 0 0 2px #fbbf24;
+  color: #ffffff;
+}
+
+.capsule-loc {
+  font-size: 0.74rem;
+  opacity: 0.85;
+}
+
+.monthly-fest-empty {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.event-card.is-festival-spotlight {
+  box-shadow: 0 0 0 2px #fbbf24, 0 8px 24px rgba(245, 158, 11, 0.22);
+}
+
+.festival-fallback-actions {
+  grid-template-columns: 1.45fr 1fr 1fr;
+}
+
+@media (max-width: 420px) {
+  .festival-fallback-actions {
+    grid-template-columns: 1fr 1fr;
+  }
+  .festival-fallback-actions .btn-source {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Modal Overlay */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(8, 10, 14, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px;
+}
+
+@media (min-width: 640px) {
+  .modal-overlay {
+    align-items: center;
+  }
+}
+
+.modal-sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: 84vh;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.modal-header h2 {
+  margin: 0;
+  font-size: 1.02rem;
+  color: #fde68a;
+}
+
+.annual-modal-city-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.annual-modal-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+
+.annual-modal-item {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.annual-modal-item[data-city-theme="tainan"] {
+  background: var(--tn-card-bg);
+  border-color: var(--tn-card-border);
+  border-left: 4px solid var(--tn-accent);
+}
+
+.annual-modal-item[data-city-theme="kaohsiung"] {
+  background: var(--kh-card-bg);
+  border-color: var(--kh-card-border);
+  border-left: 4px solid var(--kh-accent);
+}
+
+.annual-modal-item[data-city-theme="chiayi"] {
+  background: var(--cy-card-bg);
+  border-color: var(--cy-card-border);
+  border-left: 4px solid var(--cy-accent);
+}
+
+.annual-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.annual-month-tag {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.annual-item-title {
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: #f5f7fa;
+}
+
+.annual-item-period {
+  font-size: 0.78rem;
+  color: #fde68a;
+  font-weight: 600;
+}
+
+.annual-item-desc {
+  font-size: 0.8rem;
+  color: #cbd5e1;
+}
+
 /* ===== Toast ===== */
 .toast {
   position: fixed;

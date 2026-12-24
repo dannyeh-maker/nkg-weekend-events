@@ -33,6 +33,7 @@ const STORAGE_KEYS = {
   PINNED: 'nkg_pinned_districts_v1',
   ITINERARY: 'nkg_itinerary_ids_v1',
   DINNER_PLAN: 'nkg_dinner_plan_v1',
+  TRACKED_FESTIVALS: 'nkg_tracked_festivals_v1',
   REMINDER_OVERRIDE: 'nkg_reminder_override_v1',
   REMINDER_TARGET: 'nkg_reminder_target_v1',
 };
@@ -50,6 +51,7 @@ const state = {
   events: [],
   foods: [],
   holidays: [],
+  annualFestivals: [],
   eventsSourceLabel: '預設活動檔',
   foodsSourceLabel: '預設小吃庫',
   activeTab: 'explore', // explore | itinerary | import
@@ -59,8 +61,12 @@ const state = {
   searchQuery: '',
   selectedDay: '全部時段',
   selectedTypeFilter: 'default', // default (weekend_only + seasonal_festival) | weekend_only | seasonal_festival | include_ongoing
+  activeFestivalId: null, // 點擊年度節慶膠囊時的鎖定節慶 ID
+  annualModalOpen: false,
+  annualModalCity: '全部',
   pinnedKeys: [],
   itineraryIds: [],
+  trackedFestivalIds: [],
   dinnerPlan: { 週五晚: [], 週六: [], 週日: [] },
   reminderOverride: null, // { base_friday, mode }
   reminderTargetKey: '', // "臺南市::安南區" | ""
@@ -105,6 +111,9 @@ function initUserPrefs() {
   const savedItinerary = loadStorageJson(STORAGE_KEYS.ITINERARY, []);
   state.itineraryIds = Array.isArray(savedItinerary) ? savedItinerary : [];
 
+  const savedTracked = loadStorageJson(STORAGE_KEYS.TRACKED_FESTIVALS, []);
+  state.trackedFestivalIds = Array.isArray(savedTracked) ? savedTracked : [];
+
   const savedDinner = loadStorageJson(STORAGE_KEYS.DINNER_PLAN, null);
   if (savedDinner && typeof savedDinner === 'object') {
     state.dinnerPlan = {
@@ -129,6 +138,18 @@ async function loadHolidaysData() {
   } catch (err) {
     console.warn('載入假日表失敗，將使用預設週五 17:00 規則:', err);
     state.holidays = [];
+  }
+}
+
+async function loadAnnualFestivalsData() {
+  try {
+    const res = await fetch('./data/annual-festivals.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.annualFestivals = Array.isArray(data) ? data : [];
+  } catch (err) {
+    console.warn('載入年度節慶資料庫失敗:', err);
+    state.annualFestivals = [];
   }
 }
 
@@ -458,7 +479,10 @@ function getTotalItineraryCount() {
     (sum, day) => sum + (state.dinnerPlan[day] || []).filter((fid) => foodIds.has(fid)).length,
     0
   );
-  return validEvents + validDinners;
+  const validTracked = state.trackedFestivalIds.filter((fid) =>
+    state.annualFestivals.some((f) => f.festival_id === fid)
+  ).length;
+  return validEvents + validDinners + validTracked;
 }
 
 // ===== Rendering =====
@@ -862,33 +886,305 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true 
   `;
 }
 
+function isEventMatchingFestival(ev, fest) {
+  if (!ev || !fest) return false;
+  if (ev.city !== fest.city) return false;
+  const eTitle = normalizeText(ev.title);
+  const fTitle = normalizeText(fest.title);
+  const core = fTitle.split(/[－\-（(・]/)[0].trim();
+  if (core.length >= 4 && eTitle.includes(core)) return true;
+  if (eTitle.includes(fTitle) || fTitle.includes(eTitle)) return true;
+  return false;
+}
+
+function renderMonthlyFestivalsBar() {
+  const bar = document.getElementById('monthly-festivals-bar');
+  if (!bar) return;
+
+  if (state.annualFestivals.length === 0) {
+    bar.hidden = true;
+    return;
+  }
+
+  const currentMonth = new Date().getMonth() + 1;
+  let monthly = state.annualFestivals.filter(
+    (f) => Array.isArray(f.months) && f.months.includes(currentMonth)
+  );
+
+  // 若當月節慶超過 5 筆，優先排列使用者「已釘選常用行政區」所在的節慶
+  if (monthly.length > 5) {
+    monthly = [...monthly].sort((a, b) => {
+      const aPin = state.pinnedKeys.indexOf(getPinKey(a.city, a.district));
+      const bPin = state.pinnedKeys.indexOf(getPinKey(b.city, b.district));
+      const aPinned = aPin >= 0;
+      const bPinned = bPin >= 0;
+      if (aPinned !== bPinned) return aPinned ? -1 : 1;
+      if (aPinned && bPinned) return aPin - bPin;
+      return 0;
+    });
+  }
+
+  bar.hidden = false;
+  bar.innerHTML = `
+    <div class="monthly-fest-head">
+      <span class="monthly-fest-title">🎪 ${currentMonth}月年度盛事提醒（點擊快搜）</span>
+      <button type="button" class="annual-table-btn" data-action="open-annual-modal">
+        📅 查看全年節慶總表
+      </button>
+    </div>
+    <div class="festival-capsules">
+      ${
+        monthly.length > 0
+          ? monthly
+              .map((f) => {
+                const theme = getCityTheme(f.city);
+                const active = state.activeFestivalId === f.festival_id ? 'active' : '';
+                const shortCity = f.city.replace(/市|縣/, '');
+                return `
+                  <button
+                    type="button"
+                    class="festival-capsule ${active}"
+                    data-action="select-annual-festival"
+                    data-festival-id="${esc(f.festival_id)}"
+                    data-city-theme="${theme}"
+                  >
+                    <span class="capsule-loc">[${esc(shortCity)}・${esc(f.district)}]</span>
+                    <span class="capsule-name">${esc(f.title)}</span>
+                  </button>
+                `;
+              })
+              .join('')
+          : `<span class="monthly-fest-empty">本月無登錄大型節慶，可點右側查看全年總表</span>`
+      }
+    </div>
+  `;
+}
+
+function createAnnualFestivalFallbackCardHtml(fest) {
+  const cityTheme = getCityTheme(fest.city);
+  const currentYear = new Date().getFullYear();
+  const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(`${currentYear} ${fest.search_query}`)}`;
+  const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(fest.map_query || `${fest.city}${fest.district}${fest.title}`)}`;
+  const isTracked = state.trackedFestivalIds.includes(fest.festival_id);
+
+  // 合成事件物件以複用完整的周邊特色小吃區塊（預設 3 間精選＋展開全部＋迷你快篩）
+  const virtualEventForFood = {
+    id: `fest-food-${fest.festival_id}`,
+    city: fest.city,
+    district: fest.district,
+    day_tags: ['週六', '週日'],
+    nearby_food_ids: [],
+  };
+  const foodDrawerHtml = renderFoodDrawerHtml(virtualEventForFood);
+
+  return `
+    <article class="event-card is-festival is-festival-spotlight" data-city-theme="${cityTheme}">
+      <div class="festival-period-badge">🎪 年度盛事情報｜檔期：${esc(fest.period_label)}</div>
+      <div class="card-top-meta">
+        <div class="card-location-row">
+          <span class="badge badge-loc" data-city-theme="${cityTheme}">${esc(fest.city)}・${esc(fest.district)}</span>
+          <span class="badge badge-weekend">本月自動推薦</span>
+        </div>
+        <button type="button" class="banner-close-btn" data-action="clear-active-festival" title="關閉年度盛事篩選" aria-label="關閉年度盛事篩選">✕</button>
+      </div>
+
+      <h3 class="card-title">${esc(fest.title)}</h3>
+      <p class="card-summary">${esc(fest.summary)}</p>
+
+      <div class="card-actions festival-fallback-actions">
+        <a
+          class="action-btn btn-source is-direct"
+          href="${esc(searchUrl)}"
+          target="_blank"
+          rel="noopener noreferrer"
+        >🔍 查今年確切日期與場次</a>
+        <a
+          class="action-btn btn-nav"
+          href="${esc(mapUrl)}"
+          target="_blank"
+          rel="noopener noreferrer"
+        >📍 導航主會場</a>
+        <button
+          type="button"
+          class="action-btn btn-save ${isTracked ? 'saved' : ''}"
+          data-action="toggle-track-festival"
+          data-festival-id="${esc(fest.festival_id)}"
+        >${isTracked ? '★ 已追蹤' : '★ 標記追蹤'}</button>
+      </div>
+
+      ${foodDrawerHtml}
+    </article>
+  `;
+}
+
+function renderAnnualModal() {
+  const modal = document.getElementById('annual-festivals-modal');
+  if (!modal) return;
+  modal.hidden = !state.annualModalOpen;
+  if (!state.annualModalOpen) return;
+
+  const tabsEl = document.getElementById('annual-modal-city-tabs');
+  const listEl = document.getElementById('annual-modal-list');
+  const currentMonth = new Date().getMonth() + 1;
+
+  if (tabsEl) {
+    const cities = ['全部', ...CITIES];
+    tabsEl.innerHTML = cities
+      .map((c) => {
+        const active = state.annualModalCity === c ? 'active' : '';
+        return `<button type="button" class="city-pill ${active}" data-action="set-annual-modal-city" data-city="${esc(c)}" data-city-theme="${getCityTheme(c)}">${esc(c)}</button>`;
+      })
+      .join('');
+  }
+
+  if (listEl) {
+    const items = state.annualFestivals
+      .filter((f) => state.annualModalCity === '全部' || f.city === state.annualModalCity)
+      .sort((a, b) => (a.months[0] || 99) - (b.months[0] || 99));
+
+    listEl.innerHTML = items
+      .map((f) => {
+        const theme = getCityTheme(f.city);
+        const isCurrent = f.months.includes(currentMonth);
+        return `
+          <button
+            type="button"
+            class="annual-modal-item ${isCurrent ? 'is-current-month' : ''}"
+            data-action="select-annual-festival"
+            data-festival-id="${esc(f.festival_id)}"
+            data-city-theme="${theme}"
+          >
+            <div class="annual-item-top">
+              <span class="badge badge-loc" data-city-theme="${theme}">${esc(f.city)}・${esc(f.district)}</span>
+              <span class="annual-month-tag">${esc(f.months.map((m) => `${m}月`).join(' / '))}</span>
+              ${isCurrent ? '<span class="badge badge-weekend">本月推薦</span>' : ''}
+            </div>
+            <div class="annual-item-title">${esc(f.title)}</div>
+            <div class="annual-item-period">${esc(f.period_label)}</div>
+            <div class="annual-item-desc">${esc(f.summary)}</div>
+          </button>
+        `;
+      })
+      .join('');
+  }
+}
+
+function selectAnnualFestival(festivalId) {
+  const fest = state.annualFestivals.find((f) => f.festival_id === festivalId);
+  if (!fest) return;
+
+  // 若點擊已選中的同一膠囊，則取消鎖定
+  if (state.activeFestivalId === festivalId && !state.annualModalOpen) {
+    state.activeFestivalId = null;
+    state.searchQuery = '';
+    const searchInput = document.getElementById('search-input');
+    const clearBtn = document.getElementById('clear-search-btn');
+    if (searchInput) searchInput.value = '';
+    if (clearBtn) clearBtn.hidden = true;
+    renderAll();
+    return;
+  }
+
+  state.annualModalOpen = false;
+  state.activeTab = 'explore';
+  state.activeFestivalId = fest.festival_id;
+  state.selectedCity = fest.city;
+  state.selectedDistrict = { city: fest.city, district: fest.district };
+  state.emptyDistrictNotice = null;
+
+  // 確保不隱藏期間節慶
+  if (state.selectedTypeFilter === 'weekend_only') {
+    state.selectedTypeFilter = 'default';
+  }
+
+  // 在搜尋框帶入節慶核心關鍵字
+  const keyword = fest.title.split(/[（(]/)[0].trim();
+  state.searchQuery = keyword;
+  const searchInput = document.getElementById('search-input');
+  const clearBtn = document.getElementById('clear-search-btn');
+  if (searchInput) searchInput.value = keyword;
+  if (clearBtn) clearBtn.hidden = false;
+
+  renderAll();
+  renderAnnualModal();
+  showToast(`🎪 已切換至：${fest.city}・${fest.district}「${fest.title}」`);
+}
+
+function toggleTrackFestival(festivalId) {
+  const fest = state.annualFestivals.find((f) => f.festival_id === festivalId);
+  const idx = state.trackedFestivalIds.indexOf(festivalId);
+  if (idx >= 0) {
+    state.trackedFestivalIds.splice(idx, 1);
+    showToast(`已取消追蹤「${fest ? fest.title : '年度盛事'}」`);
+  } else {
+    state.trackedFestivalIds.push(festivalId);
+    showToast(`★ 已將「${fest ? fest.title : '年度盛事'}」加入追蹤清單`);
+  }
+  saveStorageJson(STORAGE_KEYS.TRACKED_FESTIVALS, state.trackedFestivalIds);
+  renderHeaderStats();
+  renderEventList();
+  if (state.activeTab === 'itinerary') {
+    renderItineraryTab();
+  }
+}
+
 function renderEventList() {
   const listEl = document.getElementById('event-list');
   const countEl = document.getElementById('result-count');
   if (!listEl) return;
 
-  const filtered = getBaseFilteredEvents();
+  let filtered = getBaseFilteredEvents();
+  const activeFest = state.activeFestivalId
+    ? state.annualFestivals.find((f) => f.festival_id === state.activeFestivalId)
+    : null;
+
+  let spotlightEventId = null;
+  let fallbackFestivalCardHtml = '';
+
+  if (activeFest) {
+    // 尋找本週 weekend-events.json 是否已有該節慶的當週場次
+    const matchedFromAll = state.events.find((ev) => isEventMatchingFestival(ev, activeFest));
+    if (matchedFromAll) {
+      spotlightEventId = matchedFromAll.id;
+      // 確保它出現在最上方並以金色外框高亮
+      filtered = [matchedFromAll, ...filtered.filter((e) => e.id !== matchedFromAll.id)];
+    } else {
+      // 防空白保底：渲染年度盛事專屬情報卡＋連動該區周邊小吃
+      fallbackFestivalCardHtml = createAnnualFestivalFallbackCardHtml(activeFest);
+    }
+  }
 
   if (countEl) {
     const districtLabel = state.selectedDistrict
       ? `${state.selectedDistrict.city}・${state.selectedDistrict.district}`
       : state.selectedCity;
-    countEl.textContent = `找到 ${filtered.length} 筆活動（${districtLabel}／${state.selectedDay}）`;
+    const totalShown = filtered.length + (fallbackFestivalCardHtml ? 1 : 0);
+    countEl.textContent = `找到 ${totalShown} 筆活動（${districtLabel}／${state.selectedDay}）`;
   }
 
-  if (filtered.length === 0) {
+  if (filtered.length === 0 && !fallbackFestivalCardHtml) {
     listEl.innerHTML = `
       <div class="empty-state">
         <div class="empty-icon">🌙</div>
         <p class="empty-title">目前條件下沒有符合的週末活動</p>
-        <p class="empty-desc">可以清除關鍵字、切換其他行政區，或開啟「顯示含檔期中展覽」。</p>
+        <p class="empty-desc">可以清除關鍵字、切換其他行政區，或點擊「含長期展覽」。</p>
         <button type="button" class="secondary-btn" data-action="reset-filters">重設篩選條件</button>
       </div>
     `;
     return;
   }
 
-  listEl.innerHTML = filtered.map((ev) => createEventCardHtml(ev)).join('');
+  const cardsHtml = filtered
+    .map((ev) => {
+      const html = createEventCardHtml(ev);
+      if (spotlightEventId && ev.id === spotlightEventId) {
+        return html.replace('class="event-card ', 'class="event-card is-festival-spotlight ');
+      }
+      return html;
+    })
+    .join('');
+
+  listEl.innerHTML = fallbackFestivalCardHtml + cardsHtml;
 }
 
 function renderItineraryTab() {
@@ -896,13 +1192,16 @@ function renderItineraryTab() {
   if (!container) return;
 
   const savedEvents = state.events.filter((ev) => state.itineraryIds.includes(ev.id));
+  const trackedFests = state.annualFestivals.filter((f) =>
+    state.trackedFestivalIds.includes(f.festival_id)
+  );
   const foodById = new Map(state.foods.map((f) => [f.food_id, f]));
 
   const hasAnyDinner = DAY_ORDER.some((day) =>
     (state.dinnerPlan[day] || []).some((fid) => foodById.has(fid))
   );
 
-  if (savedEvents.length === 0 && !hasAnyDinner) {
+  if (savedEvents.length === 0 && !hasAnyDinner && trackedFests.length === 0) {
     container.innerHTML = `
       <div class="empty-state">
         <div class="empty-icon">⭐</div>
@@ -986,10 +1285,47 @@ function renderItineraryTab() {
     `;
   }).join('');
 
+  const trackedHtml =
+    trackedFests.length > 0
+      ? `
+        <section class="itinerary-group">
+          <h3 class="group-heading">
+            <span class="group-dot"></span>
+            🎪 已追蹤年度盛事
+            <span class="group-count">(${trackedFests.length})</span>
+          </h3>
+          <div class="card-grid">
+            ${trackedFests
+              .map((fest) => {
+                const theme = getCityTheme(fest.city);
+                const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(`${new Date().getFullYear()} ${fest.search_query}`)}`;
+                const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(fest.map_query)}`;
+                return `
+                  <article class="event-card is-festival" data-city-theme="${theme}">
+                    <div class="festival-period-badge">🎪 檔期：${esc(fest.period_label)}</div>
+                    <div class="card-top-meta">
+                      <span class="badge badge-loc" data-city-theme="${theme}">${esc(fest.city)}・${esc(fest.district)}</span>
+                    </div>
+                    <h3 class="card-title">${esc(fest.title)}</h3>
+                    <p class="card-summary">${esc(fest.summary)}</p>
+                    <div class="card-actions festival-fallback-actions">
+                      <a class="action-btn btn-source is-direct" href="${esc(searchUrl)}" target="_blank" rel="noopener noreferrer">🔍 查今年場次</a>
+                      <a class="action-btn btn-nav" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">📍 導航會場</a>
+                      <button type="button" class="action-btn btn-save saved" data-action="toggle-track-festival" data-festival-id="${esc(fest.festival_id)}">✕ 取消追蹤</button>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>
+        </section>
+      `
+      : '';
+
   container.innerHTML = `
     <div class="itinerary-toolbar">
       <div class="itinerary-summary">
-        已排入 <strong>${savedEvents.length}</strong> 場活動・<strong class="orange-num">${totalDinnerCount}</strong> 家晚餐小吃
+        已排入 <strong>${savedEvents.length}</strong> 場活動・<strong class="orange-num">${totalDinnerCount}</strong> 家晚餐${trackedFests.length > 0 ? `・<strong>${trackedFests.length}</strong> 追蹤盛事` : ''}
       </div>
       <div class="itinerary-toolbar-btns">
         <button type="button" class="primary-btn" data-action="copy-line-itinerary">📋 複製完整行程＋晚餐導航</button>
@@ -997,6 +1333,7 @@ function renderItineraryTab() {
       </div>
     </div>
     ${groupsHtml}
+    ${trackedHtml}
   `;
 }
 
@@ -1333,6 +1670,7 @@ function renderAll() {
   renderDistrictChips();
   renderTimeAndTypeFilters();
   renderEmptyDistrictBanner();
+  renderMonthlyFestivalsBar();
   renderEventList();
   renderTabs();
 }
@@ -1624,10 +1962,12 @@ function bindEvents() {
     if (!btn) return;
     state.selectedCity = btn.dataset.city;
     state.selectedDistrict = null;
+    state.activeFestivalId = null;
     state.emptyDistrictNotice = null;
     renderCityPills();
     renderDistrictChips();
     renderEmptyDistrictBanner();
+    renderMonthlyFestivalsBar();
     renderEventList();
   });
 
@@ -1636,15 +1976,19 @@ function bindEvents() {
   const clearSearchBtn = document.getElementById('clear-search-btn');
   searchInput?.addEventListener('input', (e) => {
     state.searchQuery = e.target.value;
+    state.activeFestivalId = null;
     if (clearSearchBtn) clearSearchBtn.hidden = !state.searchQuery;
     renderDistrictChips();
+    renderMonthlyFestivalsBar();
     renderEventList();
   });
   clearSearchBtn?.addEventListener('click', () => {
     state.searchQuery = '';
+    state.activeFestivalId = null;
     if (searchInput) searchInput.value = '';
     clearSearchBtn.hidden = true;
     renderDistrictChips();
+    renderMonthlyFestivalsBar();
     renderEventList();
   });
 
@@ -1788,6 +2132,49 @@ function bindEvents() {
       return;
     }
 
+    const festCapsule = e.target.closest('[data-action="select-annual-festival"]');
+    if (festCapsule) {
+      selectAnnualFestival(festCapsule.dataset.festivalId);
+      return;
+    }
+
+    const trackBtn = e.target.closest('[data-action="toggle-track-festival"]');
+    if (trackBtn) {
+      toggleTrackFestival(trackBtn.dataset.festivalId);
+      return;
+    }
+
+    if (e.target.closest('[data-action="clear-active-festival"]')) {
+      state.activeFestivalId = null;
+      state.searchQuery = '';
+      if (searchInput) searchInput.value = '';
+      if (clearSearchBtn) clearSearchBtn.hidden = true;
+      renderAll();
+      return;
+    }
+
+    if (e.target.closest('[data-action="open-annual-modal"]')) {
+      state.annualModalOpen = true;
+      renderAnnualModal();
+      return;
+    }
+
+    if (
+      e.target.closest('[data-action="close-annual-modal"]') ||
+      e.target.id === 'annual-festivals-modal'
+    ) {
+      state.annualModalOpen = false;
+      renderAnnualModal();
+      return;
+    }
+
+    const modalCityBtn = e.target.closest('[data-action="set-annual-modal-city"]');
+    if (modalCityBtn) {
+      state.annualModalCity = modalCityBtn.dataset.city;
+      renderAnnualModal();
+      return;
+    }
+
     const saveBtn = e.target.closest('[data-action="toggle-itinerary"]');
     if (saveBtn) {
       toggleItinerary(saveBtn.dataset.id);
@@ -1848,15 +2235,17 @@ function bindEvents() {
     }
 
     if (e.target.closest('[data-action="clear-itinerary"]')) {
-      if (confirm('確定要清空「我的週末行程」所有活動與晚餐收藏嗎？')) {
+      if (confirm('確定要清空「我的週末行程」所有活動、晚餐與追蹤盛事嗎？')) {
         state.itineraryIds = [];
+        state.trackedFestivalIds = [];
         state.dinnerPlan = { 週五晚: [], 週六: [], 週日: [] };
         saveStorageJson(STORAGE_KEYS.ITINERARY, []);
+        saveStorageJson(STORAGE_KEYS.TRACKED_FESTIVALS, []);
         saveStorageJson(STORAGE_KEYS.DINNER_PLAN, state.dinnerPlan);
         renderHeaderStats();
         renderEventList();
         renderItineraryTab();
-        showToast('已清空我的行程與晚餐清單');
+        showToast('已清空我的行程、晚餐與追蹤盛事');
       }
     }
   });
@@ -2056,7 +2445,12 @@ async function init() {
   bindPwaInstallEvents();
   applyDeepLinkFromUrl();
   bindEvents();
-  await Promise.all([loadEventsData(false), loadFoodsData(false), loadHolidaysData()]);
+  await Promise.all([
+    loadEventsData(false),
+    loadFoodsData(false),
+    loadHolidaysData(),
+    loadAnnualFestivalsData(),
+  ]);
   renderAll();
   registerServiceWorker();
 }

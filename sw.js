@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v1.3.1';
+const CACHE_VERSION = 'v1.4.0';
 const APP_SHELL_CACHE = `nkg-shell-${CACHE_VERSION}`;
 const DATA_CACHE = `nkg-data-${CACHE_VERSION}`;
 const ACTIVE_CACHES = [APP_SHELL_CACHE, DATA_CACHE];
@@ -23,6 +23,7 @@ const DATA_ASSETS = [
   './data/weekend-events.json',
   './data/district-foods.json',
   './data/holidays.json',
+  './data/annual-festivals.json',
 ];
 
 self.addEventListener('install', (event) => {
@@ -52,7 +53,8 @@ function isDataRequest(pathname) {
   return (
     pathname.endsWith('/data/weekend-events.json') ||
     pathname.endsWith('/data/district-foods.json') ||
-    pathname.endsWith('/data/holidays.json')
+    pathname.endsWith('/data/holidays.json') ||
+    pathname.endsWith('/data/annual-festivals.json')
   );
 }
 

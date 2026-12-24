@@ -75,6 +75,9 @@
       <!-- 0 活動行政區提示與鄰近推薦 -->
       <div id="empty-district-banner" class="empty-district-banner" hidden></div>
 
+      <!-- 本月推薦年度大型節慶快選膠囊列 -->
+      <section id="monthly-festivals-bar" class="monthly-festivals-bar" hidden aria-label="本月推薦年度大型節慶"></section>
+
       <!-- 結果數量與活動卡片列表 -->
       <div class="results-bar">
         <span id="result-count" class="result-count"></span>
@@ -273,6 +276,18 @@
       <span class="nav-label">更新情報</span>
     </button>
   </nav>
+
+  <!-- 全年節慶總表彈窗 -->
+  <div id="annual-festivals-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="annual-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="annual-modal-title">📅 南高嘉全年年度大型節慶總表</h2>
+        <button type="button" class="banner-close-btn" data-action="close-annual-modal" aria-label="關閉全年節慶總表">✕</button>
+      </div>
+      <div id="annual-modal-city-tabs" class="annual-modal-city-tabs"></div>
+      <div id="annual-modal-list" class="annual-modal-list"></div>
+    </div>
+  </div>
 
   <!-- 浮動提示訊息 -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
