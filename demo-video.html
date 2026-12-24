@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>1 分鐘使用介紹影片｜南高嘉週末活動美食搜</title>
+  <style>
+    :root {
+      --bg: #1b212c;
+      --surface: #232b38;
+      --border: #38455a;
+      --amber: #f59e0b;
+      --text: #f8fafc;
+      --muted: #cbd5e1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px 12px 32px;
+      gap: 14px;
+    }
+    header {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.05rem;
+      color: #fde68a;
+    }
+    .back-link {
+      color: #7dd3fc;
+      text-decoration: none;
+      font-size: 0.85rem;
+      font-weight: 700;
+    }
+    .stage-wrap {
+      width: 100%;
+      max-width: 380px;
+      aspect-ratio: 9 / 16;
+      background: #12161f;
+      border: 1.5px solid var(--border);
+      border-radius: 20px;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+      position: relative;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .controls {
+      width: 100%;
+      max-width: 520px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    button, .dl-srt {
+      min-height: 40px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #2c3646;
+      color: var(--text);
+      font-size: 0.86rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn-primary {
+      background: var(--amber);
+      border-color: var(--amber);
+      color: #121417;
+    }
+    .btn-record {
+      background: rgba(249, 115, 22, 0.18);
+      border-color: #f97316;
+      color: #fdba74;
+    }
+    .status-line {
+      font-size: 0.82rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: #141922;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #f59e0b, #38bdf8, #34b37e);
+      transition: width 0.1s linear;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🎬 1 分鐘使用介紹影片（繁體中文字幕）</h1>
+    <a class="back-link" href="./index.html">← 回到 APP</a>
+  </header>
+
+  <div class="stage-wrap">
+    <canvas id="video-canvas" width="720" height="1280"></canvas>
+  </div>
+
+  <div class="controls">
+    <div class="status-line">
+      <span id="time-label">00:00 / 01:00</span>
+      <span id="scene-label">點擊「播放」開始 1 分鐘介紹</span>
+    </div>
+    <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+    <div class="btn-row">
+      <button id="btn-play" class="btn-primary" type="button">▶ 播放介紹影片（含語音）</button>
+      <button id="btn-pause" type="button">⏸ 暫停</button>
+      <button id="btn-record" class="btn-record" type="button">⏺ 錄製並下載 60 秒影片 (.webm)</button>
+      <a class="dl-srt" href="./demo-subtitles.srt" download="nkg-weekend-intro-zh-TW.srt">⬇ 下載 .srt 字幕檔</a>
+    </div>
+  </div>
+
+  <script>
+    const TOTAL_DURATION = 60.0; // 60 秒
+    const SCENES = [
+      {
+        start: 0, end: 7,
+        badge: '01 / 08・行動優先 PWA',
+        title: '南高嘉週末活動美食搜',
+        accent: '#f59e0b',
+        cardBg: '#232b38',
+        sub1: '週五下班不知道去哪玩？',
+        sub2: '專為臺南、高雄、嘉義打造的週末快搜 APP 來了！',
+        bullets: ['📍 臺南・高雄・嘉義一站快搜', '🌙 沉穩深色護眼介面', '📱 免登入・離線也能用'],
+      },
+      {
+        start: 7, end: 15,
+        badge: '02 / 08・三縣市色彩識別',
+        title: '紅・藍・綠 一眼分辨縣市',
+        accent: '#e05a47',
+        cardBg: '#2c2020',
+        sub1: '沉穩深岩板護眼主題，臺南磚紅、高雄湛藍、嘉義翡翠綠，',
+        sub2: '滑過去一眼就能看出活動在哪個縣市！',
+        bullets: ['🔴 臺南市：古都磚紅系', '🔵 高雄市：港都湛藍系', '🟢 嘉義縣市：阿里山翡翠綠'],
+      },
+      {
+        start: 15, end: 23,
+        badge: '03 / 08・單手複選下拉',
+        title: '行政區複選・常用區置頂',
+        accent: '#3898ec',
+        cardBg: '#1c2a3a',
+        sub1: '點開自訂複選行政區選單，常用區自動置頂，',
+        sub2: '可一次勾選多個行政區，只看有活動的區域！',
+        bullets: ['📌 安南・安定・善化・佳里置頂', '☑️ 支援跨縣市多區聯集篩選', '🔍 一鍵隱藏 0 活動行政區'],
+      },
+      {
+        start: 23, end: 31,
+        badge: '04 / 08・126 場真實活動',
+        title: '市集・期間節慶・藝文圖書館',
+        accent: '#34b37e',
+        cardBg: '#1b2d26',
+        sub1: '收錄本週末市集、嘉義國際管樂節、龍崎空山祭，',
+        sub2: '還有公私立藝文中心展演與圖書館親子活動！',
+        bullets: ['🎪 嘉義國際管樂節・龍崎空山祭', '🎭 奇美・衛武營・高美館・故宮南院', '📚 臺南新總館・高雄總圖親子共讀'],
+      },
+      {
+        start: 31, end: 39,
+        badge: '05 / 08・108 家在地小吃',
+        title: '活動周邊晚餐・預設收合不佔位',
+        accent: '#fb923c',
+        cardBg: '#2b221c',
+        sub1: '預設收合不佔空間，點開立刻看周邊 6 到 8 家在地小吃，',
+        sub2: '支援正餐、夜市點心、甜品與晚餐時段快篩！',
+        bullets: ['🍜 善化牛肉湯・鹽埕鴨肉珍・林聰明', '🏷️ 正餐主食 / 夜市點心 / 甜品飲料', '🕒 僅看 17:00 後晚餐有開篩選'],
+      },
+      {
+        start: 39, end: 47,
+        badge: '06 / 08・防 404 雙軌直達',
+        title: '官方直達內頁＋精準搜尋備援',
+        accent: '#38bdf8',
+        cardBg: '#1c2a3a',
+        sub1: '重點活動直開官方節目表與售票內頁，',
+        sub2: '其餘自動切換 Google 精準直搜，再也不怕找不到！',
+        bullets: ['🔗 管樂節節目表・OPENTIX 直達', '🔍 內建防 404 精準搜尋備援', '✅ 自動過濾已過期舊活動'],
+      },
+      {
+        start: 47, end: 54,
+        badge: '07 / 08・行事曆一鍵同步',
+        title: 'Google / Apple 行事曆零時差',
+        accent: '#fbbf24',
+        cardBg: '#2a251a',
+        sub1: '排入活動與晚餐可直接寫入 Google 或 Apple 行事曆，',
+        sub2: '還能一次匯出整套週末行程與每週五 17:00 提醒！',
+        bullets: ['📅 台灣時區 +08:00 零時差', '🍜 晚餐自動排 17:30–19:00', '⏰ 每週五 17:00 遇假日自動移位'],
+      },
+      {
+        start: 54, end: 60,
+        badge: '08 / 08・立即免費使用',
+        title: 'Android / iPhone 都能一鍵安裝',
+        accent: '#34d399',
+        cardBg: '#1b2d26',
+        sub1: '免下載商店、免登入！加到手機主畫面就能離線使用，',
+        sub2: '現在就打開規劃你的南高嘉週末吧！',
+        bullets: ['📲 Chrome 一鍵安裝 / Safari 加入主畫面', '✈️ 無訊號山區地下室也能查', '🌐 dannyeh-maker.github.io/nkg-weekend-events'],
+      },
+    ];
+
+    const canvas = document.getElementById('video-canvas');
+    const ctx = canvas.getContext('2d');
+    const timeLabel = document.getElementById('time-label');
+    const sceneLabel = document.getElementById('scene-label');
+    const progressFill = document.getElementById('progress-fill');
+
+    let playing = false;
+    let elapsed = 0;
+    let lastTs = 0;
+    let lastSpokenIdx = -1;
+    let recorder = null;
+    let recordedChunks = [];
+
+    function roundRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+    }
+
+    function drawFrame(t) {
+      const idx = Math.min(
+        SCENES.length - 1,
+        Math.max(0, SCENES.findIndex((s) => t >= s.start && t < s.end))
+      );
+      const scene = SCENES[idx] || SCENES[SCENES.length - 1];
+      const localT = Math.max(0, t - scene.start);
+      const fade = Math.min(1, localT / 0.45);
+
+      // 1. 深岩板背景
+      ctx.fillStyle = '#1b212c';
+      ctx.fillRect(0, 0, 720, 1280);
+
+      // 柔和頂部光暈
+      const grad = ctx.createRadialGradient(360, 220, 40, 360, 220, 460);
+      grad.addColorStop(0, scene.accent + '33');
+      grad.addColorStop(1, 'rgba(27,33,44,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 720, 700);
+
+      // 2. 頂部進度條與品牌列
+      ctx.fillStyle = '#2c3646';
+      roundRect(40, 36, 640, 8, 4);
+      ctx.fill();
+      ctx.fillStyle = scene.accent;
+      roundRect(40, 36, 640 * Math.min(1, t / TOTAL_DURATION), 8, 4);
+      ctx.fill();
+
+      ctx.globalAlpha = fade;
+
+      // 3. 章節徽章
+      ctx.fillStyle = scene.accent + '28';
+      ctx.strokeStyle = scene.accent;
+      ctx.lineWidth = 2;
+      roundRect(44, 78, 340, 46, 23);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = 'bold 24px "Microsoft JhengHei", sans-serif';
+      ctx.fillText(scene.badge, 66, 109);
+
+      // 4. 主標題
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '800 44px "Microsoft JhengHei", sans-serif';
+      ctx.fillText(scene.title, 44, 194);
+
+      // 5. 手機模擬展示卡片
+      const cardY = 240 + (1 - fade) * 24;
+      ctx.fillStyle = scene.cardBg;
+      ctx.strokeStyle = scene.accent;
+      ctx.lineWidth = 3;
+      roundRect(44, cardY, 632, 620, 28);
+      ctx.fill();
+      ctx.stroke();
+
+      // 左側 10px 縣市強調色條
+      ctx.fillStyle = scene.accent;
+      roundRect(44, cardY, 12, 620, [28, 0, 0, 28]);
+      ctx.fill();
+
+      // 模擬 App 頂部列
+      ctx.fillStyle = '#181e28';
+      roundRect(72, cardY + 28, 576, 64, 16);
+      ctx.fill();
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 26px "Microsoft JhengHei", sans-serif';
+      ctx.fillText('● 南高嘉週末活動美食搜', 96, cardY + 69);
+
+      // 三條核心重點卡片
+      scene.bullets.forEach((b, i) => {
+        const by = cardY + 124 + i * 146;
+        const itemFade = Math.min(1, Math.max(0, (localT - i * 0.25) / 0.4));
+        ctx.save();
+        ctx.globalAlpha = fade * itemFade;
+        ctx.fillStyle = 'rgba(18, 22, 31, 0.72)';
+        ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+        ctx.lineWidth = 2;
+        roundRect(76, by, 568, 118, 18);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 28px "Microsoft JhengHei", sans-serif';
+        ctx.fillText(b, 102, by + 68);
+        ctx.restore();
+      });
+
+      // 6. 底部高對比繁體中文字幕區（燒錄進畫面）
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(12, 15, 22, 0.92)';
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+      ctx.lineWidth = 2;
+      roundRect(28, 930, 664, 240, 22);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 22px "Microsoft JhengHei", sans-serif';
+      ctx.fillText('繁體中文字幕', 56, 974);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 31px "Microsoft JhengHei", sans-serif';
+      ctx.fillText(scene.sub1, 56, 1044);
+      ctx.fillText(scene.sub2, 56, 1106);
+
+      // 底部浮水印
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '20px "Microsoft JhengHei", sans-serif';
+      ctx.fillText('臺南・高雄・嘉義 週末限定活動＋108家在地小吃', 140, 1226);
+
+      // 更新介面文字
+      const mm = String(Math.floor(t / 60)).padStart(2, '0');
+      const ss = String(Math.floor(t % 60)).padStart(2, '0');
+      timeLabel.textContent = `${mm}:${ss} / 01:00`;
+      sceneLabel.textContent = scene.title;
+      progressFill.style.width = `${Math.min(100, (t / TOTAL_DURATION) * 100)}%`;
+    }
+
+    function speakScene(idx) {
+      if (!('speechSynthesis' in window)) return;
+      const scene = SCENES[idx];
+      if (!scene) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(`${scene.sub1}${scene.sub2}`);
+      u.lang = 'zh-TW';
+      u.rate = 1.08;
+      window.speechSynthesis.speak(u);
+    }
+
+    function tick(ts) {
+      if (!playing) return;
+      if (!lastTs) lastTs = ts;
+      const dt = (ts - lastTs) / 1000;
+      lastTs = ts;
+      elapsed += dt;
+
+      const idx = SCENES.findIndex((s) => elapsed >= s.start && elapsed < s.end);
+      if (idx >= 0 && idx !== lastSpokenIdx) {
+        lastSpokenIdx = idx;
+        speakScene(idx);
+      }
+
+      if (elapsed >= TOTAL_DURATION) {
+        elapsed = TOTAL_DURATION;
+        drawFrame(elapsed);
+        playing = false;
+        if (recorder && recorder.state === 'recording') {
+          recorder.stop();
+        }
+        return;
+      }
+
+      drawFrame(elapsed);
+      requestAnimationFrame(tick);
+    }
+
+    document.getElementById('btn-play').addEventListener('click', () => {
+      if (elapsed >= TOTAL_DURATION) elapsed = 0;
+      playing = true;
+      lastTs = 0;
+      lastSpokenIdx = -1;
+      requestAnimationFrame(tick);
+    });
+
+    document.getElementById('btn-pause').addEventListener('click', () => {
+      playing = false;
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    });
+
+    document.getElementById('btn-record').addEventListener('click', () => {
+      if (!canvas.captureStream || typeof MediaRecorder === 'undefined') {
+        alert('目前瀏覽器不支援直接錄製 Canvas 影片，建議使用桌面 Chrome 開啟錄製。');
+        return;
+      }
+      elapsed = 0;
+      lastSpokenIdx = -1;
+      recordedChunks = [];
+      const stream = canvas.captureStream(30);
+      recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9' });
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'nkg-weekend-intro-60s-zhTW.webm';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        sceneLabel.textContent = '✅ 60 秒繁中字幕影片已下載！';
+      };
+      recorder.start();
+      playing = true;
+      lastTs = 0;
+      sceneLabel.textContent = '⏺ 正在錄製 60 秒影片中，請勿切換分頁…';
+      requestAnimationFrame(tick);
+    });
+
+    // 初始畫面
+    drawFrame(0);
+  </script>
+</body>
+</html>
