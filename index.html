@@ -60,11 +60,55 @@
           >✕</button>
         </div>
 
-        <!-- 行政區快選標籤（支援釘選置頂與活動數徽章） -->
-        <div class="district-bar-header">
-          <span class="bar-hint">📌 常用區置頂・點擊圖釘可釘選</span>
+        <!-- 行政區複選自訂下拉選單（取代平鋪按鈕列，嚴禁原生 select multiple） -->
+        <div id="district-dropdown-wrap" class="district-dropdown-wrap">
+          <button
+            id="district-dropdown-trigger"
+            type="button"
+            class="district-dropdown-trigger"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="district-dropdown-panel"
+          >
+            <span id="district-trigger-text" class="district-trigger-text">📍 選擇行政區（可複選・目前全部）</span>
+            <span class="district-trigger-arrow" aria-hidden="true">▾</span>
+          </button>
+
+          <!-- 已選行政區快速膠囊列 -->
+          <div id="selected-district-chips" class="selected-district-chips" hidden aria-label="已選行政區"></div>
+
+          <!-- 展開後的複選下拉面板 -->
+          <div id="district-dropdown-panel" class="district-dropdown-panel" hidden role="dialog" aria-label="複選行政區清單">
+            <div class="dd-top-controls">
+              <div class="dd-search-row">
+                <span class="dd-search-icon" aria-hidden="true">🔍</span>
+                <input
+                  id="district-dropdown-search"
+                  type="search"
+                  class="dd-search-input"
+                  placeholder="快搜行政區（例：安、善化、左營）"
+                  autocomplete="off"
+                />
+              </div>
+              <div class="dd-quick-actions">
+                <button type="button" class="dd-mini-btn" data-action="dd-select-visible">全選目前顯示</button>
+                <button type="button" class="dd-mini-btn" data-action="dd-select-active-only">只勾有活動的區</button>
+                <button type="button" class="dd-mini-btn dd-mini-clear" data-action="dd-clear-all">清空重選</button>
+              </div>
+              <label class="dd-hide-zero-label" for="dd-hide-zero-toggle">
+                <input id="dd-hide-zero-toggle" type="checkbox" />
+                <span>隱藏 0 活動行政區</span>
+              </label>
+            </div>
+
+            <div id="district-dropdown-list" class="dd-list" role="listbox" aria-multiselectable="true"></div>
+
+            <div class="dd-footer">
+              <span id="dd-footer-stats" class="dd-footer-stats">已勾選 0 區（目前全部）</span>
+              <button type="button" class="primary-btn dd-apply-btn" data-action="dd-apply">確定套用</button>
+            </div>
+          </div>
         </div>
-        <div id="district-chips" class="district-chips" aria-label="行政區快選"></div>
 
         <!-- 時段與類型過濾晶片 -->
         <div class="subfilter-row">

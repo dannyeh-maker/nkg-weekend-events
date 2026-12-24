@@ -70,7 +70,10 @@ const state = {
   activeTab: 'explore', // explore | itinerary | import
   importModeTab: 'events', // events | foods | reminder
   selectedCity: '全部',
-  selectedDistrict: null, // { city, district } | null
+  selectedDistrictKeys: [], // string[] of "city::district"
+  dropdownOpen: false,
+  dropdownSearch: '',
+  dropdownHideZero: false,
   searchQuery: '',
   selectedDay: '全部時段',
   selectedTypeFilter: 'default', // default (weekend_only + seasonal_festival) | weekend_only | seasonal_festival | include_ongoing
@@ -207,13 +210,13 @@ function applyDeepLinkFromUrl() {
   if (rawDistrict) {
     const normDist = normalizeText(rawDistrict);
     if (matchedCity && isValidDistrict(matchedCity, normDist)) {
-      state.selectedDistrict = { city: matchedCity, district: normDist };
+      state.selectedDistrictKeys = [getPinKey(matchedCity, normDist)];
       appliedNotes.push(normDist);
     } else if (!matchedCity) {
       for (const c of CITIES) {
         if (isValidDistrict(c, normDist)) {
           state.selectedCity = c;
-          state.selectedDistrict = { city: c, district: normDist };
+          state.selectedDistrictKeys = [getPinKey(c, normDist)];
           appliedNotes.push(`${c}・${normDist}`);
           break;
         }
@@ -349,11 +352,8 @@ function getBaseFilteredEvents({ ignoreDistrict = false } = {}) {
       return false;
     }
 
-    if (!ignoreDistrict && state.selectedDistrict) {
-      if (
-        ev.city !== state.selectedDistrict.city ||
-        ev.district !== state.selectedDistrict.district
-      ) {
+    if (!ignoreDistrict && state.selectedDistrictKeys.length > 0) {
+      if (!state.selectedDistrictKeys.includes(getPinKey(ev.city, ev.district))) {
         return false;
       }
     }
@@ -383,60 +383,197 @@ function getDistrictCounts() {
   return counts;
 }
 
-function getVisibleDistrictChips(counts) {
-  const q = normalizeText(state.searchQuery).toLowerCase();
-  const chips = [];
+function getDropdownCandidateItems(counts) {
+  const q = normalizeText(state.dropdownSearch).toLowerCase();
+  const targetCities = state.selectedCity === '全部' ? CITIES : [state.selectedCity];
+  const allItems = [];
   const seen = new Set();
 
-  const addChip = (city, district) => {
-    const key = getPinKey(city, district);
-    if (seen.has(key)) return;
-    seen.add(key);
-    const count = counts.get(key) || 0;
-    const isPinned = state.pinnedKeys.includes(key);
-    chips.push({ city, district, key, count, isPinned });
+  for (const city of targetCities) {
+    const list = DISTRICTS_BY_CITY[city] || [];
+    for (const district of list) {
+      const key = getPinKey(city, district);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const count = counts.get(key) || 0;
+      if (state.dropdownHideZero && count === 0) continue;
+      if (q && !normalizeText(`${city}${district}`).toLowerCase().includes(q)) continue;
+      allItems.push({
+        city,
+        district,
+        key,
+        count,
+        isPinned: state.pinnedKeys.includes(key),
+        isSelected: state.selectedDistrictKeys.includes(key),
+      });
+    }
+    const unkKey = getPinKey(city, UNKNOWN_DISTRICT);
+    const unkCount = counts.get(unkKey) || 0;
+    if (unkCount > 0 && (!q || normalizeText(`${city}${UNKNOWN_DISTRICT}`).toLowerCase().includes(q))) {
+      allItems.push({
+        city,
+        district: UNKNOWN_DISTRICT,
+        key: unkKey,
+        count: unkCount,
+        isPinned: state.pinnedKeys.includes(unkKey),
+        isSelected: state.selectedDistrictKeys.includes(unkKey),
+      });
+    }
+  }
+
+  return allItems;
+}
+
+function renderDistrictDropdown() {
+  const triggerBtn = document.getElementById('district-dropdown-trigger');
+  const triggerText = document.getElementById('district-trigger-text');
+  const selectedChipsEl = document.getElementById('selected-district-chips');
+  const panelEl = document.getElementById('district-dropdown-panel');
+  const listEl = document.getElementById('district-dropdown-list');
+  const statsEl = document.getElementById('dd-footer-stats');
+  const hideZeroCb = document.getElementById('dd-hide-zero-toggle');
+
+  const counts = getDistrictCounts();
+  const activeTheme = getCityTheme(state.selectedCity);
+  const selectedCount = state.selectedDistrictKeys.length;
+
+  // 1. 觸發按鈕樣式與文案
+  if (triggerBtn) {
+    triggerBtn.dataset.cityTheme = activeTheme;
+    triggerBtn.classList.toggle('open', state.dropdownOpen);
+    triggerBtn.classList.toggle('has-selection', selectedCount > 0);
+    triggerBtn.setAttribute('aria-expanded', state.dropdownOpen ? 'true' : 'false');
+  }
+  if (triggerText) {
+    triggerText.textContent =
+      selectedCount > 0
+        ? `📍 已選 ${selectedCount} 個行政區`
+        : '📍 選擇行政區（可複選・目前全部）';
+  }
+
+  // 2. 已選行政區快速膠囊列（收合狀態也能一鍵取消單區或全部）
+  if (selectedChipsEl) {
+    if (selectedCount === 0) {
+      selectedChipsEl.hidden = true;
+      selectedChipsEl.innerHTML = '';
+    } else {
+      selectedChipsEl.hidden = false;
+      const chipsHtml = state.selectedDistrictKeys
+        .map((key) => {
+          const [city, district] = key.split('::');
+          const theme = getCityTheme(city);
+          const shortCity = (city || '').replace(/市|縣/, '');
+          return `
+            <button
+              type="button"
+              class="selected-dist-chip"
+              data-action="remove-selected-district"
+              data-key="${esc(key)}"
+              data-city-theme="${theme}"
+              title="點擊移除 ${esc(city)}・${esc(district)}"
+            >
+              <span>${esc(shortCity)}・${esc(district)}</span>
+              <span class="chip-x" aria-hidden="true">×</span>
+            </button>
+          `;
+        })
+        .join('');
+      selectedChipsEl.innerHTML = `
+        ${chipsHtml}
+        <button type="button" class="selected-dist-clear-btn" data-action="dd-clear-all">清除全部</button>
+      `;
+    }
+  }
+
+  // 3. 下拉面板展開狀態
+  if (panelEl) {
+    panelEl.hidden = !state.dropdownOpen;
+    panelEl.dataset.cityTheme = activeTheme;
+  }
+  if (hideZeroCb) {
+    hideZeroCb.checked = state.dropdownHideZero;
+  }
+
+  if (!state.dropdownOpen || !listEl) return;
+
+  const items = getDropdownCandidateItems(counts);
+
+  // 建立單列選項 HTML（每列高度 >= 44px）
+  const renderRow = (item, showCityPrefix = false) => {
+    const theme = getCityTheme(item.city);
+    const shortCity = item.city.replace(/市|縣/, '');
+    const countLabel = item.count > 0 ? `${item.count} 場活動` : '0';
+    return `
+      <div class="dd-row ${item.isSelected ? 'is-selected' : ''} ${item.count === 0 ? 'is-zero' : ''}" data-city-theme="${theme}">
+        <label class="dd-row-main">
+          <input
+            type="checkbox"
+            class="dd-checkbox"
+            data-action="dd-toggle-item"
+            data-key="${esc(item.key)}"
+            ${item.isSelected ? 'checked' : ''}
+          />
+          <span class="dd-row-name">
+            ${showCityPrefix ? `<span class="dd-city-prefix">${esc(shortCity)}</span>` : ''}
+            ${esc(item.district)}
+          </span>
+          <span class="dd-count-badge ${item.count > 0 ? 'has-events' : 'zero-events'}">${esc(countLabel)}</span>
+        </label>
+        <button
+          type="button"
+          class="dd-pin-btn ${item.isPinned ? 'is-pinned' : ''}"
+          data-action="toggle-pin"
+          data-city="${esc(item.city)}"
+          data-district="${esc(item.district)}"
+          title="${item.isPinned ? '移出常用釘選區' : '加入常用釘選區'}"
+          aria-label="${item.isPinned ? '移出常用釘選區' : '加入常用釘選區'} ${esc(item.district)}"
+        >📌</button>
+      </div>
+    `;
   };
 
-  if (state.selectedCity === '全部') {
-    for (const key of state.pinnedKeys) {
-      const [city, district] = key.split('::');
-      if (city && district) addChip(city, district);
-    }
-    for (const ev of state.events) {
-      addChip(ev.city, ev.district);
-    }
-  } else {
-    const city = state.selectedCity;
-    const allDistricts = DISTRICTS_BY_CITY[city] || [];
-    for (const d of allDistricts) {
-      addChip(city, d);
-    }
-    if (counts.get(getPinKey(city, UNKNOWN_DISTRICT)) > 0) {
-      addChip(city, UNKNOWN_DISTRICT);
-    }
+  let listHtml = '';
+
+  // 群組 A：📌 常用釘選區置頂
+  const pinnedItems = items
+    .filter((it) => it.isPinned)
+    .sort((a, b) => state.pinnedKeys.indexOf(a.key) - state.pinnedKeys.indexOf(b.key));
+
+  if (pinnedItems.length > 0) {
+    listHtml += `
+      <div class="dd-group-header is-pinned-group">📌 常用釘選區</div>
+      ${pinnedItems.map((it) => renderRow(it, state.selectedCity === '全部')).join('')}
+    `;
   }
 
-  let filteredChips = chips;
-  if (q) {
-    const matched = chips.filter((c) =>
-      normalizeText(`${c.city}${c.district}`).toLowerCase().includes(q)
-    );
-    if (matched.length > 0) {
-      filteredChips = matched;
-    }
+  // 群組 B：依縣市分組（避免重複列出已在釘選區的項目？保留完整縣市列表或僅列剩餘皆可；保留完整縣市但標示，或僅列未釘選以保持精簡。為避免 checkbox 重複混淆，縣市群組顯示該縣市所有未釘選區，若已釘選則在上方置頂區一目了然）
+  const targetCities = state.selectedCity === '全部' ? CITIES : [state.selectedCity];
+  for (const city of targetCities) {
+    const cityItems = items.filter((it) => it.city === city && !it.isPinned);
+    if (cityItems.length === 0) continue;
+    const theme = getCityTheme(city);
+    listHtml += `
+      <div class="dd-group-header" data-city-theme="${theme}">${esc(city)}</div>
+      ${cityItems.map((it) => renderRow(it, false)).join('')}
+    `;
   }
 
-  filteredChips.sort((a, b) => {
-    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-    if (a.isPinned && b.isPinned) {
-      return state.pinnedKeys.indexOf(a.key) - state.pinnedKeys.indexOf(b.key);
-    }
-    if ((a.count > 0) !== (b.count > 0)) return a.count > 0 ? -1 : 1;
-    if (b.count !== a.count) return b.count - a.count;
-    return 0;
-  });
+  if (!listHtml) {
+    listHtml = `<div class="dd-empty-msg">找不到符合條件的行政區，請調整搜尋字或取消「隱藏 0 活動」。</div>`;
+  }
 
-  return filteredChips;
+  listEl.innerHTML = listHtml;
+
+  // 4. 面板底部即時統計
+  if (statsEl) {
+    if (selectedCount === 0) {
+      const totalAll = getBaseFilteredEvents({ ignoreDistrict: true }).length;
+      statsEl.textContent = `未限制區域（共 ${totalAll} 場活動）`;
+    } else {
+      const matchedEvents = getBaseFilteredEvents().length;
+      statsEl.textContent = `已勾選 ${selectedCount} 區（共符合 ${matchedEvents} 場活動）`;
+    }
+  }
 }
 
 function findNearbyRecommendations(city, district, counts) {
@@ -563,65 +700,7 @@ function renderCityPills() {
 }
 
 function renderDistrictChips() {
-  const container = document.getElementById('district-chips');
-  if (!container) return;
-
-  const counts = getDistrictCounts();
-  const chips = getVisibleDistrictChips(counts);
-  const allSelected = !state.selectedDistrict;
-  const activeCityTheme = getCityTheme(state.selectedCity);
-
-  let html = `
-    <div class="district-chip-wrap ${allSelected ? 'active' : ''}" data-city-theme="${activeCityTheme}">
-      <button type="button" class="district-main-btn" data-action="clear-district">
-        <span>全區</span>
-      </button>
-    </div>
-  `;
-
-  html += chips
-    .map((chip) => {
-      const isSelected =
-        state.selectedDistrict &&
-        state.selectedDistrict.city === chip.city &&
-        state.selectedDistrict.district === chip.district;
-      const zeroClass = chip.count === 0 ? 'zero' : '';
-      const activeClass = isSelected ? 'active' : '';
-      const pinnedClass = chip.isPinned ? 'pinned' : '';
-      const chipTheme = getCityTheme(chip.city);
-      const cityPrefix =
-        state.selectedCity === '全部'
-          ? `<span class="chip-city">${esc(chip.city.slice(0, 2))}</span>`
-          : '';
-      return `
-        <div class="district-chip-wrap ${activeClass} ${zeroClass} ${pinnedClass}" data-city-theme="${chipTheme}">
-          <button
-            type="button"
-            class="district-main-btn"
-            data-action="select-district"
-            data-city="${esc(chip.city)}"
-            data-district="${esc(chip.district)}"
-            data-count="${chip.count}"
-          >
-            ${cityPrefix}
-            <span class="chip-name">${esc(chip.district)}</span>
-            <span class="chip-count">(${chip.count})</span>
-          </button>
-          <button
-            type="button"
-            class="pin-btn ${chip.isPinned ? 'is-pinned' : ''}"
-            data-action="toggle-pin"
-            data-city="${esc(chip.city)}"
-            data-district="${esc(chip.district)}"
-            title="${chip.isPinned ? '取消釘選' : '釘選置頂'}"
-            aria-label="${chip.isPinned ? '取消釘選' : '釘選置頂'} ${esc(chip.district)}"
-          >📌</button>
-        </div>
-      `;
-    })
-    .join('');
-
-  container.innerHTML = html;
+  renderDistrictDropdown();
 }
 
 function renderTimeAndTypeFilters() {
@@ -1156,7 +1235,8 @@ function selectAnnualFestival(festivalId) {
   state.activeTab = 'explore';
   state.activeFestivalId = fest.festival_id;
   state.selectedCity = fest.city;
-  state.selectedDistrict = { city: fest.city, district: fest.district };
+  state.selectedDistrictKeys = [getPinKey(fest.city, fest.district)];
+  state.dropdownOpen = false;
   state.emptyDistrictNotice = null;
 
   // 確保不隱藏期間節慶
@@ -1221,10 +1301,18 @@ function renderEventList() {
     }
   }
 
+  // 複選或全部狀態下皆優先排序：期間節慶 -> 本週末限定 -> 長期常設展
+  const typeRank = { seasonal_festival: 0, weekend_only: 1, ongoing: 2 };
+  filtered.sort((a, b) => (typeRank[a.event_type] ?? 9) - (typeRank[b.event_type] ?? 9));
+
   if (countEl) {
-    const districtLabel = state.selectedDistrict
-      ? `${state.selectedDistrict.city}・${state.selectedDistrict.district}`
-      : state.selectedCity;
+    let districtLabel = state.selectedCity;
+    if (state.selectedDistrictKeys.length === 1) {
+      const [c, d] = state.selectedDistrictKeys[0].split('::');
+      districtLabel = `${c}・${d}`;
+    } else if (state.selectedDistrictKeys.length > 1) {
+      districtLabel = `已選 ${state.selectedDistrictKeys.length} 區`;
+    }
     const totalShown = filtered.length + (fallbackFestivalCardHtml ? 1 : 0);
     countEl.textContent = `找到 ${totalShown} 筆活動（${districtLabel}／${state.selectedDay}）`;
   }
@@ -2211,7 +2299,7 @@ function applyEventImport(mode) {
   state.parsedEventPreview = null;
   renderImportPreviews();
 
-  state.selectedDistrict = null;
+  state.selectedDistrictKeys = [];
   state.emptyDistrictNotice = null;
   state.activeTab = 'explore';
   renderAll();
@@ -2276,11 +2364,11 @@ function bindEvents() {
     const btn = e.target.closest('.city-pill');
     if (!btn) return;
     state.selectedCity = btn.dataset.city;
-    state.selectedDistrict = null;
+    state.selectedDistrictKeys = [];
     state.activeFestivalId = null;
     state.emptyDistrictNotice = null;
     renderCityPills();
-    renderDistrictChips();
+    renderDistrictDropdown();
     renderEmptyDistrictBanner();
     renderMonthlyFestivalsBar();
     renderEventList();
@@ -2307,55 +2395,107 @@ function bindEvents() {
     renderEventList();
   });
 
-  // 行政區快選與釘選
-  document.getElementById('district-chips')?.addEventListener('click', (e) => {
+  // 自訂複選行政區下拉選單互動
+  document.getElementById('district-dropdown-trigger')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.dropdownOpen = !state.dropdownOpen;
+    renderDistrictDropdown();
+    if (state.dropdownOpen) {
+      const ddInput = document.getElementById('district-dropdown-search');
+      if (ddInput) ddInput.value = state.dropdownSearch;
+    }
+  });
+
+  document.getElementById('district-dropdown-search')?.addEventListener('input', (e) => {
+    state.dropdownSearch = e.target.value;
+    renderDistrictDropdown();
+  });
+
+  document.getElementById('dd-hide-zero-toggle')?.addEventListener('change', (e) => {
+    state.dropdownHideZero = e.target.checked;
+    renderDistrictDropdown();
+  });
+
+  document.getElementById('district-dropdown-wrap')?.addEventListener('click', (e) => {
     const pinBtn = e.target.closest('[data-action="toggle-pin"]');
     if (pinBtn) {
+      e.preventDefault();
       e.stopPropagation();
       togglePin(pinBtn.dataset.city, pinBtn.dataset.district);
       return;
     }
 
-    const clearBtn = e.target.closest('[data-action="clear-district"]');
-    if (clearBtn) {
-      state.selectedDistrict = null;
-      state.emptyDistrictNotice = null;
-      renderDistrictChips();
-      renderEmptyDistrictBanner();
+    const removeChip = e.target.closest('[data-action="remove-selected-district"]');
+    if (removeChip) {
+      const key = removeChip.dataset.key;
+      state.selectedDistrictKeys = state.selectedDistrictKeys.filter((k) => k !== key);
+      state.activeFestivalId = null;
+      renderDistrictDropdown();
       renderEventList();
       return;
     }
 
-    const distBtn = e.target.closest('[data-action="select-district"]');
-    if (distBtn) {
-      const city = distBtn.dataset.city;
-      const district = distBtn.dataset.district;
-      const count = Number(distBtn.dataset.count || 0);
-
-      if (count === 0) {
-        const counts = getDistrictCounts();
-        const recommendations = findNearbyRecommendations(city, district, counts);
-        state.selectedDistrict = { city, district };
-        state.emptyDistrictNotice = { city, district, recommendations };
-        renderDistrictChips();
-        renderEmptyDistrictBanner();
-        renderEventList();
-        return;
-      }
-
-      if (
-        state.selectedDistrict &&
-        state.selectedDistrict.city === city &&
-        state.selectedDistrict.district === district
-      ) {
-        state.selectedDistrict = null;
-      } else {
-        state.selectedDistrict = { city, district };
-      }
-      state.emptyDistrictNotice = null;
-      renderDistrictChips();
-      renderEmptyDistrictBanner();
+    if (e.target.closest('[data-action="dd-clear-all"]')) {
+      state.selectedDistrictKeys = [];
+      state.activeFestivalId = null;
+      renderDistrictDropdown();
       renderEventList();
+      return;
+    }
+
+    if (e.target.closest('[data-action="dd-select-visible"]')) {
+      const counts = getDistrictCounts();
+      const visible = getDropdownCandidateItems(counts);
+      const set = new Set(state.selectedDistrictKeys);
+      for (const it of visible) set.add(it.key);
+      state.selectedDistrictKeys = Array.from(set);
+      state.activeFestivalId = null;
+      renderDistrictDropdown();
+      renderEventList();
+      return;
+    }
+
+    if (e.target.closest('[data-action="dd-select-active-only"]')) {
+      const counts = getDistrictCounts();
+      const visible = getDropdownCandidateItems(counts).filter((it) => it.count > 0);
+      state.selectedDistrictKeys = visible.map((it) => it.key);
+      state.activeFestivalId = null;
+      renderDistrictDropdown();
+      renderEventList();
+      showToast(`已勾選 ${visible.length} 個有活動的行政區`);
+      return;
+    }
+
+    if (e.target.closest('[data-action="dd-apply"]')) {
+      state.dropdownOpen = false;
+      renderDistrictDropdown();
+      renderEventList();
+    }
+  });
+
+  document.getElementById('district-dropdown-list')?.addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-action="dd-toggle-item"]');
+    if (!cb) return;
+    const key = cb.dataset.key;
+    if (cb.checked) {
+      if (!state.selectedDistrictKeys.includes(key)) {
+        state.selectedDistrictKeys.push(key);
+      }
+    } else {
+      state.selectedDistrictKeys = state.selectedDistrictKeys.filter((k) => k !== key);
+    }
+    state.activeFestivalId = null;
+    renderDistrictDropdown();
+    renderEventList();
+  });
+
+  // 點擊下拉面板外部時自動收合
+  document.addEventListener('click', (e) => {
+    if (!state.dropdownOpen) return;
+    const wrap = document.getElementById('district-dropdown-wrap');
+    if (wrap && !wrap.contains(e.target)) {
+      state.dropdownOpen = false;
+      renderDistrictDropdown();
     }
   });
 
@@ -2363,8 +2503,8 @@ function bindEvents() {
   document.getElementById('empty-district-banner')?.addEventListener('click', (e) => {
     if (e.target.closest('[data-action="close-empty-banner"]')) {
       state.emptyDistrictNotice = null;
-      state.selectedDistrict = null;
-      renderDistrictChips();
+      state.selectedDistrictKeys = [];
+      renderDistrictDropdown();
       renderEmptyDistrictBanner();
       renderEventList();
       return;
@@ -2372,13 +2512,10 @@ function bindEvents() {
     const jumpBtn = e.target.closest('[data-action="jump-district"]');
     if (jumpBtn) {
       state.selectedCity = jumpBtn.dataset.city;
-      state.selectedDistrict = {
-        city: jumpBtn.dataset.city,
-        district: jumpBtn.dataset.district,
-      };
+      state.selectedDistrictKeys = [getPinKey(jumpBtn.dataset.city, jumpBtn.dataset.district)];
       state.emptyDistrictNotice = null;
       renderCityPills();
-      renderDistrictChips();
+      renderDistrictDropdown();
       renderEmptyDistrictBanner();
       renderEventList();
     }
@@ -2555,10 +2692,13 @@ function bindEvents() {
 
     if (e.target.closest('[data-action="reset-filters"]')) {
       state.selectedCity = '全部';
-      state.selectedDistrict = null;
+      state.selectedDistrictKeys = [];
+      state.dropdownOpen = false;
+      state.dropdownSearch = '';
       state.searchQuery = '';
       state.selectedDay = '全部時段';
       state.selectedTypeFilter = 'default';
+      state.activeFestivalId = null;
       state.emptyDistrictNotice = null;
       if (searchInput) searchInput.value = '';
       if (clearSearchBtn) clearSearchBtn.hidden = true;
@@ -2681,7 +2821,7 @@ https://www.accupass.com/event/261225080012345678`;
   document.getElementById('btn-reset-default')?.addEventListener('click', async () => {
     if (!confirm('確定要重置回預設的 weekend-events.json 嗎？')) return;
     await loadEventsData(true);
-    state.selectedDistrict = null;
+    state.selectedDistrictKeys = [];
     state.emptyDistrictNotice = null;
     renderAll();
     showToast('已重置回預設週末活動資料');

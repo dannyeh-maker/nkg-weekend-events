@@ -525,6 +525,396 @@ code {
   background: rgba(245, 158, 11, 0.14);
 }
 
+/* ===== Custom Multi-Select District Dropdown ===== */
+.district-dropdown-wrap {
+  position: relative;
+  margin-bottom: 8px;
+}
+
+.district-dropdown-trigger {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 0.92rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.district-dropdown-trigger[data-city-theme="tainan"] {
+  border-color: var(--tn-accent);
+  background: var(--tn-card-bg);
+}
+
+.district-dropdown-trigger[data-city-theme="kaohsiung"] {
+  border-color: var(--kh-accent);
+  background: var(--kh-card-bg);
+}
+
+.district-dropdown-trigger[data-city-theme="chiayi"] {
+  border-color: var(--cy-accent);
+  background: var(--cy-card-bg);
+}
+
+.district-dropdown-trigger.has-selection[data-city-theme="all"] {
+  border-color: var(--amber-500);
+  background: var(--amber-soft);
+}
+
+.district-trigger-arrow {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  transition: transform 0.18s ease;
+}
+
+.district-dropdown-trigger.open .district-trigger-arrow {
+  transform: rotate(180deg);
+}
+
+/* Selected District Quick Chips */
+.selected-district-chips {
+  margin-top: 8px;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+.selected-district-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.selected-dist-chip {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--text-primary);
+}
+
+.selected-dist-chip[data-city-theme="tainan"] {
+  background: var(--tn-badge-bg);
+  border-color: var(--tn-accent);
+  color: var(--tn-badge-text);
+}
+
+.selected-dist-chip[data-city-theme="kaohsiung"] {
+  background: var(--kh-badge-bg);
+  border-color: var(--kh-accent);
+  color: var(--kh-badge-text);
+}
+
+.selected-dist-chip[data-city-theme="chiayi"] {
+  background: var(--cy-badge-bg);
+  border-color: var(--cy-accent);
+  color: var(--cy-badge-text);
+}
+
+.chip-x {
+  font-size: 0.95rem;
+  line-height: 1;
+  opacity: 0.8;
+}
+
+.selected-dist-clear-btn {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  color: var(--warn-accent);
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Floating Multi-Select Panel */
+.district-dropdown-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 55;
+  max-height: 60vh;
+  display: flex;
+  flex-direction: column;
+  background: #171b22;
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+
+.district-dropdown-panel[data-city-theme="tainan"] {
+  border-color: var(--tn-accent);
+}
+.district-dropdown-panel[data-city-theme="kaohsiung"] {
+  border-color: var(--kh-accent);
+}
+.district-dropdown-panel[data-city-theme="chiayi"] {
+  border-color: var(--cy-accent);
+}
+
+.dd-top-controls {
+  padding: 10px 12px 8px;
+  background: #12151b;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dd-search-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.dd-search-icon {
+  position: absolute;
+  left: 10px;
+  font-size: 0.88rem;
+  pointer-events: none;
+}
+
+.dd-search-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px 6px 32px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 16px;
+  outline: none;
+}
+
+.dd-search-input:focus {
+  border-color: var(--amber-500);
+}
+
+.dd-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.dd-mini-btn {
+  min-height: 32px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.dd-mini-btn.dd-mini-clear {
+  background: var(--warn-bg);
+  border-color: rgba(251, 113, 133, 0.4);
+  color: var(--warn-accent);
+}
+
+.dd-hide-zero-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.dd-hide-zero-label input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--amber-500);
+}
+
+/* Scrollable District List */
+.dd-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 4px 0;
+}
+
+.dd-group-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px 12px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  background: #1d222c;
+  color: var(--text-secondary);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.dd-group-header.is-pinned-group {
+  background: #231e15;
+  color: #fde68a;
+}
+
+.dd-group-header[data-city-theme="tainan"] {
+  background: #2b1a17;
+  color: var(--tn-badge-text);
+}
+
+.dd-group-header[data-city-theme="kaohsiung"] {
+  background: #162535;
+  color: var(--kh-badge-text);
+}
+
+.dd-group-header[data-city-theme="chiayi"] {
+  background: #152b22;
+  color: var(--cy-badge-text);
+}
+
+.dd-row {
+  min-height: 44px;
+  padding: 0 8px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.dd-row.is-selected {
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.dd-row.is-selected[data-city-theme="tainan"] {
+  background: rgba(224, 90, 71, 0.14);
+}
+
+.dd-row.is-selected[data-city-theme="kaohsiung"] {
+  background: rgba(56, 152, 236, 0.14);
+}
+
+.dd-row.is-selected[data-city-theme="chiayi"] {
+  background: rgba(52, 179, 126, 0.14);
+}
+
+.dd-row-main {
+  flex: 1;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.dd-checkbox {
+  width: 19px;
+  height: 19px;
+  flex: 0 0 auto;
+  accent-color: var(--amber-500);
+}
+
+.dd-row-name {
+  flex: 1;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dd-row.is-zero .dd-row-name {
+  color: var(--text-muted);
+}
+
+.dd-city-prefix {
+  display: inline-block;
+  margin-right: 4px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.dd-count-badge {
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.dd-count-badge.has-events {
+  background: var(--amber-soft);
+  color: var(--amber-400);
+}
+
+.dd-count-badge.zero-events {
+  color: var(--text-muted);
+  opacity: 0.65;
+}
+
+.dd-pin-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.82rem;
+  opacity: 0.32;
+}
+
+.dd-pin-btn.is-pinned {
+  opacity: 1;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.dd-empty-msg {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+/* Sticky Bottom Confirmation Footer */
+.dd-footer {
+  padding: 10px 12px;
+  background: #12151b;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dd-footer-stats {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.dd-apply-btn {
+  min-height: 38px;
+  padding: 6px 16px;
+  font-size: 0.86rem;
+  white-space: nowrap;
+}
+
 /* Subfilter Row (Time + Toggle) */
 .subfilter-row {
   display: flex;
