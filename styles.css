@@ -1211,11 +1211,24 @@ code {
 }
 
 .btn-gcal-full {
-  width: 100%;
-  margin-top: 4px;
+  flex: 1;
   background: rgba(56, 189, 248, 0.14);
   color: #7dd3fc;
   border: 1px solid rgba(56, 189, 248, 0.5);
+}
+
+.itinerary-cal-row {
+  margin-top: 4px;
+  display: flex;
+  gap: 6px;
+}
+
+.btn-ics-mini {
+  flex: 0 0 auto;
+  padding: 0 12px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
 }
 
 .gcal-setting-row {
@@ -2041,6 +2054,7 @@ button:disabled {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   padding: 14px;
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 10px;

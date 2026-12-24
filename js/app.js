@@ -27,9 +27,14 @@ import {
 import {
   buildEventGoogleCalendarUrl,
   buildDinnerGoogleCalendarUrl,
-  generateWeekendItineraryIcs,
   getShortDateLabel,
 } from './googleCalendarHelper.js';
+import {
+  buildSingleEventIcs,
+  buildSingleDinnerIcs,
+  buildBatchItineraryIcs,
+  deliverIcsToDevice,
+} from './icsCalendarHelper.js';
 
 const STORAGE_KEYS = {
   EVENTS: 'nkg_weekend_events_v5',
@@ -462,10 +467,22 @@ function findNearbyRecommendations(city, district, counts) {
 
 // ===== Toast & Escaping =====
 let toastTimer = null;
-function showToast(message, { actionLabel = '', actionUrl = '', duration = 2600 } = {}) {
+let pendingToastCallback = null;
+function showToast(
+  message,
+  { actionLabel = '', actionUrl = '', onAction = null, duration = 2600 } = {}
+) {
   const el = document.getElementById('toast');
   if (!el) return;
-  if (actionLabel && actionUrl) {
+  pendingToastCallback = typeof onAction === 'function' ? onAction : null;
+
+  if (actionLabel && onAction) {
+    el.classList.add('has-action');
+    el.innerHTML = `
+      <span class="toast-msg">${esc(message)}</span>
+      <button type="button" class="toast-action-link" data-action="toast-callback">${esc(actionLabel)}</button>
+    `;
+  } else if (actionLabel && actionUrl) {
     el.classList.add('has-action');
     el.innerHTML = `
       <span class="toast-msg">${esc(message)}</span>
@@ -913,12 +930,20 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true,
       ${
         compactRemove && gcalUrl
           ? `
-            <a
-              class="action-btn btn-gcal-full"
-              href="${esc(gcalUrl)}"
-              target="_blank"
-              rel="noopener noreferrer"
-            >📅 加到 Google 日曆（${esc(gcalDay)}）</a>
+            <div class="itinerary-cal-row">
+              <button
+                type="button"
+                class="action-btn btn-gcal-full"
+                data-action="add-event-calendar"
+                data-event-id="${esc(ev.id)}"
+                data-day="${esc(gcalDay)}"
+              >📅 加到手機行事曆（支援 Google / iOS）</button>
+              ${
+                !state.isIos
+                  ? `<button type="button" class="action-btn btn-ics-mini" data-action="download-event-ics" data-event-id="${esc(ev.id)}" data-day="${esc(gcalDay)}" title="下載單筆 .ics 檔">⬇ .ics</button>`
+                  : ''
+              }
+            </div>
           `
           : ''
       }
@@ -1307,7 +1332,13 @@ function renderItineraryTab() {
                       <div class="food-meta">🕒 ${esc(food.open_hours)}｜🧭 ${esc(food.distance_note)}</div>
                       <div class="food-mini-actions three-cols">
                         <a class="mini-btn mini-btn-nav" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">📍 導航</a>
-                        <a class="mini-btn mini-btn-gcal" href="${esc(dinnerGcalUrl)}" target="_blank" rel="noopener noreferrer">📅 加到 Google 日曆</a>
+                        <button
+                          type="button"
+                          class="mini-btn mini-btn-gcal"
+                          data-action="add-dinner-calendar"
+                          data-food-id="${esc(food.food_id)}"
+                          data-day="${esc(day)}"
+                        >📅 加到手機行事曆</button>
                         <button
                           type="button"
                           class="mini-btn mini-btn-remove"
@@ -1381,7 +1412,7 @@ function renderItineraryTab() {
         已排入 <strong>${savedEvents.length}</strong> 場活動・<strong class="orange-num">${totalDinnerCount}</strong> 家晚餐${trackedFests.length > 0 ? `・<strong>${trackedFests.length}</strong> 追蹤盛事` : ''}
       </div>
       <div class="itinerary-toolbar-btns">
-        <button type="button" class="primary-btn" data-action="export-itinerary-ics">📅 匯出整套行程至 Google 行事曆（.ics）</button>
+        <button type="button" class="primary-btn full-width" data-action="export-itinerary-ics">📅 整套週末行程匯入行事曆（iOS / Google 通用 .ics）</button>
         <button type="button" class="secondary-btn" data-action="copy-line-itinerary">📋 複製 LINE 行程表</button>
         <button type="button" class="ghost-danger-btn" data-action="clear-itinerary">清空</button>
       </div>
@@ -1833,20 +1864,16 @@ function renderPwaInstallUI() {
     banner.className = 'install-banner is-ios-guide';
     banner.innerHTML = `
       <div class="install-banner-top">
-        <div class="install-banner-title">🍎 加入 iPhone 主畫面成 APP（全螢幕・支援離線）</div>
+        <div class="install-banner-title">📲 iPhone 安裝成 APP（全螢幕・支援離線）</div>
         <button type="button" class="banner-close-btn" data-action="dismiss-install-banner" aria-label="關閉安裝提示">✕</button>
       </div>
       <p class="install-banner-desc">
-        ${
-          state.isIosSafari
-            ? '點擊 Safari 底部「<strong>分享 ⬆️</strong>」按鈕，往下滑選「<strong>加入主畫面 ＋</strong>」再按右上角「新增」即可像原生 APP 一樣使用。'
-            : '請點擊瀏覽器「<strong>分享 ⬆️</strong>」選擇「<strong>加入主畫面 ＋</strong>」，或改以 Safari 開啟後加入主畫面，即可全螢幕離線使用。'
-        }
+        請點瀏覽器下方「<strong>分享 ⬆️</strong>」按鈕，往下滑選擇「<strong>加入主畫面</strong>」即可全螢幕離線使用。
       </p>
       <div class="line-steps-row" aria-hidden="true">
-        <span class="line-step-pill ios-pill">1. 點底部 ⬆️ 分享</span>
+        <span class="line-step-pill ios-pill">1. 點下方「分享 ⬆️」</span>
         <span class="line-step-arrow">→</span>
-        <span class="line-step-pill ios-pill">2. 選「加入主畫面 ＋」</span>
+        <span class="line-step-pill ios-pill">2. 下滑選「加入主畫面」</span>
         <span class="line-step-arrow">→</span>
         <span class="line-step-pill ios-pill">3. 點右上角「新增」</span>
       </div>
@@ -1936,6 +1963,33 @@ function closeDayPicker() {
   if (modal) modal.hidden = true;
 }
 
+function triggerCalendarAddForEvent(ev, chosenDay) {
+  const nearbyFoods = getFoodsForEvent(ev);
+  if (state.isIos) {
+    const ics = buildSingleEventIcs(ev, chosenDay, nearbyFoods, new Date());
+    deliverIcsToDevice(ics, `nkg-event-${ev.id}.ics`, {
+      isIos: true,
+      isStandalone: state.isStandalone,
+    });
+    return;
+  }
+  const gcalUrl = buildEventGoogleCalendarUrl(ev, chosenDay, nearbyFoods);
+  window.open(gcalUrl, '_blank', 'noopener,noreferrer');
+}
+
+function triggerCalendarAddForDinner(food, day) {
+  if (state.isIos) {
+    const ics = buildSingleDinnerIcs(food, day, new Date());
+    deliverIcsToDevice(ics, `nkg-dinner-${food.food_id}.ics`, {
+      isIos: true,
+      isStandalone: state.isStandalone,
+    });
+    return;
+  }
+  const gcalUrl = buildDinnerGoogleCalendarUrl(food, day);
+  window.open(gcalUrl, '_blank', 'noopener,noreferrer');
+}
+
 function commitEventToItinerary(id, chosenDay) {
   const ev = state.events.find((e) => e.id === id);
   if (!ev) return;
@@ -1954,13 +2008,20 @@ function commitEventToItinerary(id, chosenDay) {
     renderItineraryTab();
   }
 
-  showToast(`✓ 已排入${chosenDay}行程`, {
-    actionLabel: '📅 立即寫入 Google 行事曆',
-    actionUrl: gcalUrl,
-  });
+  if (state.isIos) {
+    showToast(`✓ 已排入${chosenDay}行程`, {
+      actionLabel: '📅 加到手機行事曆（支援 Google / iOS）',
+      onAction: () => triggerCalendarAddForEvent(ev, chosenDay),
+    });
+  } else {
+    showToast(`✓ 已排入${chosenDay}行程`, {
+      actionLabel: '📅 加到手機行事曆（支援 Google / iOS）',
+      actionUrl: gcalUrl,
+    });
+  }
 
   if (state.autoOpenGcal) {
-    window.open(gcalUrl, '_blank', 'noopener,noreferrer');
+    triggerCalendarAddForEvent(ev, chosenDay);
   }
 }
 
@@ -2013,13 +2074,20 @@ function toggleDinnerPlan(foodId, day) {
     saveStorageJson(STORAGE_KEYS.DINNER_PLAN, state.dinnerPlan);
 
     const gcalUrl = food ? buildDinnerGoogleCalendarUrl(food, day) : '';
-    showToast(`🍜 已排入${day}晚餐「${foodName}」`, {
-      actionLabel: gcalUrl ? '📅 立即寫入 Google 行事曆' : '',
-      actionUrl: gcalUrl,
-    });
+    if (food && state.isIos) {
+      showToast(`🍜 已排入${day}晚餐「${foodName}」`, {
+        actionLabel: '📅 加到手機行事曆（支援 Google / iOS）',
+        onAction: () => triggerCalendarAddForDinner(food, day),
+      });
+    } else {
+      showToast(`🍜 已排入${day}晚餐「${foodName}」`, {
+        actionLabel: gcalUrl ? '📅 加到手機行事曆（支援 Google / iOS）' : '',
+        actionUrl: gcalUrl,
+      });
+    }
 
-    if (state.autoOpenGcal && gcalUrl) {
-      window.open(gcalUrl, '_blank', 'noopener,noreferrer');
+    if (state.autoOpenGcal && food) {
+      triggerCalendarAddForDinner(food, day);
     }
   }
 
@@ -2049,14 +2117,21 @@ function exportFullItineraryIcs() {
     }
   }
 
-  const ics = generateWeekendItineraryIcs(scheduledEvents, scheduledDinners, new Date());
+  const ics = buildBatchItineraryIcs(scheduledEvents, scheduledDinners, new Date());
   if (!ics) {
     showToast('尚未排入任何活動或晚餐，無法匯出 .ics');
     return;
   }
 
-  downloadTextFile(ics, 'nkg-weekend-itinerary.ics', 'text/calendar;charset=utf-8');
-  showToast(`已匯出整套行程（${scheduledEvents.length} 活動＋${scheduledDinners.length} 晚餐）.ics`);
+  deliverIcsToDevice(ics, 'nkg-weekend-itinerary.ics', {
+    isIos: state.isIos,
+    isStandalone: state.isStandalone,
+  });
+  showToast(
+    state.isIos
+      ? `正在開啟 Apple 行事曆匯入（${scheduledEvents.length} 活動＋${scheduledDinners.length} 晚餐）`
+      : `已匯出整套行程（${scheduledEvents.length} 活動＋${scheduledDinners.length} 晚餐）.ics`
+  );
 }
 
 function buildLineItineraryText() {
@@ -2412,6 +2487,41 @@ function bindEvents() {
     if (modalCityBtn) {
       state.annualModalCity = modalCityBtn.dataset.city;
       renderAnnualModal();
+      return;
+    }
+
+    if (e.target.closest('[data-action="toast-callback"]')) {
+      if (typeof pendingToastCallback === 'function') {
+        pendingToastCallback();
+      }
+      return;
+    }
+
+    const addEvtCal = e.target.closest('[data-action="add-event-calendar"]');
+    if (addEvtCal) {
+      const ev = state.events.find((x) => x.id === addEvtCal.dataset.eventId);
+      if (ev) triggerCalendarAddForEvent(ev, addEvtCal.dataset.day);
+      return;
+    }
+
+    const dlEvtIcs = e.target.closest('[data-action="download-event-ics"]');
+    if (dlEvtIcs) {
+      const ev = state.events.find((x) => x.id === dlEvtIcs.dataset.eventId);
+      if (ev) {
+        const ics = buildSingleEventIcs(ev, dlEvtIcs.dataset.day, getFoodsForEvent(ev), new Date());
+        deliverIcsToDevice(ics, `nkg-event-${ev.id}.ics`, {
+          isIos: state.isIos,
+          isStandalone: state.isStandalone,
+        });
+        showToast(`已下載「${ev.title}」.ics 行事曆檔`);
+      }
+      return;
+    }
+
+    const addDinCal = e.target.closest('[data-action="add-dinner-calendar"]');
+    if (addDinCal) {
+      const food = state.foods.find((x) => x.food_id === addDinCal.dataset.foodId);
+      if (food) triggerCalendarAddForDinner(food, addDinCal.dataset.day);
       return;
     }
 
