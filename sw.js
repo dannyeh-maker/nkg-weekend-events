@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v1.2.0';
+const CACHE_VERSION = 'v1.2.1';
 const APP_SHELL_CACHE = `nkg-shell-${CACHE_VERSION}`;
 const DATA_CACHE = `nkg-data-${CACHE_VERSION}`;
 const ACTIVE_CACHES = [APP_SHELL_CACHE, DATA_CACHE];

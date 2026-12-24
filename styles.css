@@ -817,8 +817,8 @@ code {
 }
 
 .card-actions {
-  margin-top: auto;
-  padding-top: 6px;
+  margin: 2px 0 6px;
+  padding-top: 2px;
   display: grid;
   grid-template-columns: 1fr 1.22fr 1.12fr;
   gap: 6px;

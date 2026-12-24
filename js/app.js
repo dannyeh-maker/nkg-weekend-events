@@ -815,8 +815,6 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true 
 
       <p class="card-summary">${esc(ev.summary)}</p>
 
-      ${showFoodDrawer ? renderFoodDrawerHtml(ev) : ''}
-
       <div class="card-actions ${isValidDetail ? 'has-dual-source' : ''}">
         <a
           class="action-btn btn-nav"
@@ -832,6 +830,8 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true 
           data-id="${esc(ev.id)}"
         >${compactRemove ? '✕ 移除活動' : isSaved ? '★ 已排入' : '★ 排入行程'}</button>
       </div>
+
+      ${showFoodDrawer ? renderFoodDrawerHtml(ev) : ''}
     </article>
   `;
 }
