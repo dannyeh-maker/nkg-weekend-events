@@ -40,6 +40,7 @@ const DEEP_LINK_PARAM_KEYS = [
   'n',
   's',
   'p',
+  'sno',
   'cond',
   'event',
   'activity',
@@ -139,8 +140,16 @@ export function validateSourceUrl(rawUrl = '') {
       : { status: 'invalid_or_list', reason: 'homepage', domain };
   }
 
-  // 5. 路徑深度 >= 2 才判定為單一活動詳情內頁
+  // 5. 路徑深度 >= 2，或單層具體子頁檔案（如 /stage.html，非首頁／列表黑名單）才判定為單一活動詳情內頁
   if (meaningfulSegments.length >= 2) {
+    return { status: 'valid_detail', reason: 'deep_link', domain };
+  }
+  if (
+    meaningfulSegments.length === 1 &&
+    /\.(html?|aspx|php)$/i.test(meaningfulSegments[0]) &&
+    !HOMEPAGE_SEGMENTS.has(meaningfulSegments[0].toLowerCase()) &&
+    !LIST_BLACKLIST_ENDINGS.has(lastSegBase)
+  ) {
     return { status: 'valid_detail', reason: 'deep_link', domain };
   }
 
