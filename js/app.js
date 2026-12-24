@@ -17,8 +17,9 @@ import {
   validateSourceUrl,
   buildDirectSearchUrl,
   buildBackupSearchUrl,
-  isEventExpired,
+  getEventLifecycle,
 } from './parser.js';
+import { formatTaipeiReferenceTime } from './dateLifecycle.js';
 import {
   getNextReminder,
   buildDeepLinkUrl,
@@ -38,8 +39,10 @@ import {
 } from './icsCalendarHelper.js';
 
 const STORAGE_KEYS = {
-  EVENTS: 'nkg_weekend_events_v7',
-  EVENTS_SOURCE: 'nkg_weekend_events_source_v7',
+  EVENTS: 'nkg_weekend_events_v8',
+  EVENTS_SOURCE: 'nkg_weekend_events_source_v8',
+  EVENTS_GENERATED_AT: 'nkg_weekend_events_gen_v8',
+  EVENTS_RANGE: 'nkg_weekend_events_range_v8',
   FOODS: 'nkg_district_foods_v2',
   FOODS_SOURCE: 'nkg_district_foods_source_v2',
   PINNED: 'nkg_pinned_districts_v1',
@@ -97,6 +100,7 @@ const state = {
   foodDrawerFilters: new Map(), // eventId -> { category: '全部', dinnerOnly: false }
   emptyDistrictNotice: null,
   parsedEventPreview: null,
+  importKeepExpired: false,
   parsedFoodPreview: null,
   deferredInstallPrompt: null,
   installBannerDismissed: false,
@@ -240,28 +244,68 @@ function applyDeepLinkFromUrl() {
   }
 }
 
-async function loadEventsData(forceDefault = false) {
-  if (!forceDefault) {
-    const localEvents = loadStorageJson(STORAGE_KEYS.EVENTS, null);
-    if (Array.isArray(localEvents) && localEvents.length > 0) {
-      state.events = localEvents.map((e, i) => normalizeEvent(e, i));
-      state.eventsSourceLabel = localStorage.getItem(STORAGE_KEYS.EVENTS_SOURCE) || '本機匯入活動';
-      return;
-    }
-  }
+async function loadEventsData(forceDefault = false, { bustCache = false } = {}) {
+  const localEvents = loadStorageJson(STORAGE_KEYS.EVENTS, null);
+  const localGenAt = localStorage.getItem(STORAGE_KEYS.EVENTS_GENERATED_AT) || '';
+  const localRange = localStorage.getItem(STORAGE_KEYS.EVENTS_RANGE) || '';
 
+  let serverPayload = null;
   try {
-    const res = await fetch('./data/weekend-events.json', { cache: 'no-cache' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    state.events = Array.isArray(data) ? data.map((e, i) => normalizeEvent(e, i)) : [];
-    state.eventsSourceLabel = '預設活動檔';
-    if (forceDefault) {
-      localStorage.removeItem(STORAGE_KEYS.EVENTS);
-      localStorage.removeItem(STORAGE_KEYS.EVENTS_SOURCE);
+    const url = bustCache
+      ? `./data/weekend-events.json?t=${Date.now()}`
+      : './data/weekend-events.json';
+    const res = await fetch(url, { cache: 'no-cache' });
+    if (res.ok) {
+      const raw = await res.json();
+      if (Array.isArray(raw)) {
+        serverPayload = { generated_at: '', weekend_range: '', events: raw };
+      } else if (raw && Array.isArray(raw.events)) {
+        serverPayload = {
+          generated_at: String(raw.generated_at || ''),
+          weekend_range: String(raw.weekend_range || ''),
+          events: raw.events,
+        };
+      }
     }
   } catch (err) {
-    console.error('載入活動資料失敗:', err);
+    console.warn('網路讀取 weekend-events.json 失敗，改用本機快取:', err);
+  }
+
+  // 若伺服器 JSON 的 generated_at 或 weekend_range 新於 localStorage，強制以較新檔期為準避免舊週資料復燃
+  const serverGenMs = serverPayload?.generated_at ? Date.parse(serverPayload.generated_at) : NaN;
+  const localGenMs = localGenAt ? Date.parse(localGenAt) : NaN;
+  const serverIsNewer =
+    Boolean(serverPayload) &&
+    ((!Number.isNaN(serverGenMs) && (Number.isNaN(localGenMs) || serverGenMs > localGenMs)) ||
+      (serverPayload.weekend_range && localRange && serverPayload.weekend_range !== localRange));
+
+  if (!forceDefault && !serverIsNewer && Array.isArray(localEvents) && localEvents.length > 0) {
+    state.events = localEvents.map((e, i) => normalizeEvent(e, i));
+    state.eventsSourceLabel = localStorage.getItem(STORAGE_KEYS.EVENTS_SOURCE) || '本機匯入活動';
+    return;
+  }
+
+  if (serverPayload) {
+    state.events = serverPayload.events.map((e, i) => normalizeEvent(e, i));
+    state.eventsSourceLabel = serverPayload.weekend_range
+      ? `最新檔期 ${serverPayload.weekend_range}`
+      : '預設活動檔';
+    localStorage.setItem(STORAGE_KEYS.EVENTS_GENERATED_AT, serverPayload.generated_at || '');
+    localStorage.setItem(STORAGE_KEYS.EVENTS_RANGE, serverPayload.weekend_range || '');
+    if (forceDefault || serverIsNewer) {
+      localStorage.removeItem(STORAGE_KEYS.EVENTS);
+      localStorage.removeItem(STORAGE_KEYS.EVENTS_SOURCE);
+      if (serverIsNewer && Array.isArray(localEvents) && localEvents.length > 0) {
+        setTimeout(() => showToast('偵測到較新週末檔期資料，已自動更新清單！'), 400);
+      }
+    }
+    return;
+  }
+
+  if (Array.isArray(localEvents) && localEvents.length > 0) {
+    state.events = localEvents.map((e, i) => normalizeEvent(e, i));
+    state.eventsSourceLabel = '離線本機快取';
+  } else {
     showToast('無法讀取預設活動資料檔，請檢查網路或離線快取');
   }
 }
@@ -342,10 +386,11 @@ function getTargetDinnerDay(ev) {
 // ===== Filtering Logic =====
 function getBaseFilteredEvents({ ignoreDistrict = false } = {}) {
   const q = normalizeText(state.searchQuery).toLowerCase();
-  const now = new Date();
+  const nowMs = Date.now();
 
   return state.events.filter((ev) => {
-    if (!state.showExpired && isEventExpired(ev, now)) return false;
+    const lifecycle = getEventLifecycle(ev, nowMs);
+    if (!state.showExpired && lifecycle.status === 'expired') return false;
     if (state.selectedTypeFilter === 'default' && ev.event_type === 'ongoing') return false;
     if (state.selectedTypeFilter === 'weekend_only' && ev.event_type !== 'weekend_only') return false;
     if (state.selectedTypeFilter === 'seasonal_festival' && ev.event_type !== 'seasonal_festival') return false;
@@ -677,14 +722,18 @@ function getTotalItineraryCount() {
 
 // ===== Rendering =====
 function renderHeaderStats() {
-  const now = new Date();
-  const activeEvents = state.events.filter((e) => !isEventExpired(e, now));
+  const nowMs = Date.now();
+  const activeEvents = state.events.filter((e) => getEventLifecycle(e, nowMs).status !== 'expired');
   const totalWeekend = activeEvents.filter((e) => e.event_type === 'weekend_only').length;
   const totalFestival = activeEvents.filter((e) => e.event_type === 'seasonal_festival').length;
   const totalOngoing = activeEvents.filter((e) => e.event_type === 'ongoing').length;
   const metaEl = document.getElementById('header-meta');
   if (metaEl) {
     metaEl.textContent = `期間節慶 ${totalFestival} 場・本週限定 ${totalWeekend} 場・長期展 ${totalOngoing} 場・小吃 ${state.foods.length} 家`;
+  }
+  const clockEl = document.getElementById('reference-clock-badge');
+  if (clockEl) {
+    clockEl.textContent = `基準：${formatTaipeiReferenceTime(nowMs)}`;
   }
 
   const badge = document.getElementById('nav-itinerary-badge');
@@ -916,6 +965,9 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true,
   const isSaved = state.itineraryIds.includes(ev.id);
   const isOngoing = ev.event_type === 'ongoing';
   const isFestival = ev.event_type === 'seasonal_festival';
+  const lifecycle = getEventLifecycle(ev, Date.now());
+  const isExpired = lifecycle.status === 'expired';
+  const isActiveNow = lifecycle.status === 'active';
   const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.map_query || ev.venue)}`;
   const urlCheck = validateSourceUrl(ev.source_url);
   const isValidDetail = urlCheck.status === 'valid_detail';
@@ -964,6 +1016,12 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true,
         ? '<span class="badge badge-arts">🎭 藝文展演</span>'
         : '';
 
+  const lifecycleBadge = isExpired
+    ? '<span class="badge badge-expired">已結束</span>'
+    : isActiveNow
+      ? '<span class="badge badge-active-now">🟢 進行中</span>'
+      : '';
+
   const typeBadge = isFestival
     ? ''
     : isOngoing
@@ -985,11 +1043,12 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true,
   const cityTheme = getCityTheme(ev.city);
 
   return `
-    <article class="event-card ${isFestival ? 'is-festival' : isOngoing ? 'is-ongoing' : 'is-weekend'}" data-city-theme="${cityTheme}">
+    <article class="event-card ${isFestival ? 'is-festival' : isOngoing ? 'is-ongoing' : 'is-weekend'} ${isExpired ? 'is-expired' : ''}" data-city-theme="${cityTheme}">
       ${festivalBannerHtml}
       <div class="card-top-meta">
         <div class="card-location-row">
           <span class="badge badge-loc" data-city-theme="${cityTheme}">${esc(ev.city)}・${esc(ev.district)}</span>
+          ${lifecycleBadge}
           ${typeBadge}
           ${venueCatBadge}
           ${confidenceBadge}
@@ -1025,7 +1084,8 @@ function createEventCardHtml(ev, { compactRemove = false, showFoodDrawer = true,
           class="action-btn btn-save ${isSaved ? 'saved' : ''}"
           data-action="toggle-itinerary"
           data-id="${esc(ev.id)}"
-        >${compactRemove ? '✕ 移除活動' : isSaved ? '✓ 已排入' : '★ 排入行程'}</button>
+          ${!compactRemove && isExpired ? 'disabled title="此活動已結束，無法排入新行程"' : ''}
+        >${compactRemove ? '✕ 移除活動' : isExpired ? '已結束' : isSaved ? '✓ 已排入' : '★ 排入行程'}</button>
       </div>
       ${
         compactRemove && gcalUrl
@@ -1322,11 +1382,21 @@ function renderEventList() {
     }
   }
 
-  // 複選或全部狀態下皆優先排序：期間節慶 -> 本週末限定 -> 長期常設展
+  // 三態優先排序：active（進行中）置頂 -> upcoming（期間節慶 -> 本週限定 -> 長期展）-> expired（已結束放最後）
+  const nowMs = Date.now();
+  const statusRank = { active: 0, upcoming: 1, expired: 2 };
   const typeRank = { seasonal_festival: 0, weekend_only: 1, ongoing: 2 };
-  filtered.sort((a, b) => (typeRank[a.event_type] ?? 9) - (typeRank[b.event_type] ?? 9));
+  filtered.sort((a, b) => {
+    const sa = statusRank[getEventLifecycle(a, nowMs).status] ?? 1;
+    const sb = statusRank[getEventLifecycle(b, nowMs).status] ?? 1;
+    if (sa !== sb) return sa - sb;
+    return (typeRank[a.event_type] ?? 9) - (typeRank[b.event_type] ?? 9);
+  });
 
-  const expiredCount = state.events.filter((e) => isEventExpired(e, new Date())).length;
+  const expiredCount = state.events.filter((e) => getEventLifecycle(e, nowMs).status === 'expired').length;
+
+  const expiredToggle = document.getElementById('show-expired-toggle');
+  if (expiredToggle) expiredToggle.checked = state.showExpired;
 
   if (countEl) {
     let districtLabel = state.selectedCity;
@@ -1339,7 +1409,7 @@ function renderEventList() {
     const totalShown = filtered.length + (fallbackFestivalCardHtml ? 1 : 0);
     const expiredHint =
       expiredCount > 0 && !state.showExpired
-        ? `｜已自動過濾 ${expiredCount} 筆過期活動`
+        ? `｜已自動排除 ${expiredCount} 筆已過期`
         : '';
     countEl.textContent = `找到 ${totalShown} 筆活動（${districtLabel}／${state.selectedDay}）${expiredHint}`;
   }
@@ -1521,6 +1591,10 @@ function renderItineraryTab() {
       `
       : '';
 
+  const expiredInItineraryCount = savedEvents.filter(
+    (ev) => getEventLifecycle(ev, Date.now()).status === 'expired'
+  ).length;
+
   container.innerHTML = `
     <div class="itinerary-toolbar">
       <div class="itinerary-summary">
@@ -1528,6 +1602,11 @@ function renderItineraryTab() {
       </div>
       <div class="itinerary-toolbar-btns">
         <button type="button" class="primary-btn full-width" data-action="export-itinerary-ics">📅 整套週末行程匯入行事曆（iOS / Google 通用 .ics）</button>
+        ${
+          expiredInItineraryCount > 0
+            ? `<button type="button" class="warn-btn" data-action="clear-expired-itinerary">🧹 一鍵清除已過期項目 (${expiredInItineraryCount})</button>`
+            : ''
+        }
         <button type="button" class="secondary-btn" data-action="copy-line-itinerary">📋 複製 LINE 行程表</button>
         <button type="button" class="ghost-danger-btn" data-action="clear-itinerary">清空</button>
       </div>
@@ -1556,24 +1635,52 @@ function renderImportPreviews() {
     } else {
       if (evMergeBtn) evMergeBtn.disabled = false;
       if (evOverwriteBtn) evOverwriteBtn.disabled = false;
+      const nowMs = Date.now();
+      const validCount = parsedEv.events.filter(
+        (ev) => getEventLifecycle(ev, nowMs).status !== 'expired'
+      ).length;
+      const expiredCount = parsedEv.events.length - validCount;
       const modeLabel = parsedEv.mode === 'json' ? 'JSON 陣列模式' : '純文字智慧轉檔模式';
       const warningsHtml = parsedEv.warnings.length
         ? `<div class="import-warning">${parsedEv.warnings.map(esc).join('<br>')}</div>`
         : '';
+      const expiredGuardHtml =
+        expiredCount > 0
+          ? `
+            <div class="import-expired-guard">
+              <span>⚠️ 偵測到 <strong>${expiredCount}</strong> 筆已過期活動（預設匯入時自動剔除）</span>
+              <label class="keep-expired-check">
+                <input id="import-keep-expired-cb" type="checkbox" ${state.importKeepExpired ? 'checked' : ''} />
+                <span>強制保留已過期活動</span>
+              </label>
+            </div>
+          `
+          : '';
       evPreviewEl.hidden = false;
       evPreviewEl.innerHTML = `
-        <div class="preview-header">已解析 <strong>${parsedEv.events.length}</strong> 筆活動（${modeLabel}）</div>
+        <div class="preview-header">
+          已解析 <strong>${parsedEv.events.length}</strong> 筆（${modeLabel}）：
+          <span class="preview-valid-count">有效／進行中 ${validCount} 筆</span>｜
+          <span class="preview-expired-count">已過期 ${expiredCount} 筆</span>
+        </div>
+        ${expiredGuardHtml}
         ${warningsHtml}
         <div class="preview-list">
           ${parsedEv.events
-            .map(
-              (ev) => `
-              <div class="preview-item">
+            .map((ev) => {
+              const lc = getEventLifecycle(ev, nowMs);
+              const isExp = lc.status === 'expired';
+              return `
+              <div class="preview-item ${isExp ? 'is-expired' : ''}">
                 <div class="preview-item-top">
                   <span class="badge badge-loc" data-city-theme="${getCityTheme(ev.city)}">${esc(ev.city)}・${esc(ev.district)}</span>
-                  <span class="badge ${ev.event_type === 'ongoing' ? 'badge-ongoing' : 'badge-weekend'}">
-                    ${ev.event_type === 'ongoing' ? '檔期展' : '本週限定'}
-                  </span>
+                  ${
+                    isExp
+                      ? '<span class="badge badge-expired">已結束（預設剔除）</span>'
+                      : lc.status === 'active'
+                        ? '<span class="badge badge-active-now">🟢 進行中</span>'
+                        : '<span class="badge badge-weekend">即將開始</span>'
+                  }
                   ${
                     ev.district_confidence === 'unknown'
                       ? '<span class="badge badge-warn">待確認區</span>'
@@ -1584,11 +1691,6 @@ function renderImportPreviews() {
                 </div>
                 <div class="preview-title">${esc(ev.title)}</div>
                 <div class="preview-sub">${esc(ev.day_tags.join('、'))}｜${esc(ev.time_text)}｜${esc(ev.venue)}</div>
-                ${
-                  isEventExpired(ev, new Date())
-                    ? '<div class="preview-url-warn">⚠️ 偵測到此活動檔期已過期，匯入後將自動隱藏（不干擾本週末清單）</div>'
-                    : ''
-                }
                 ${
                   ev.url_status === 'invalid_or_list'
                     ? `<div class="preview-url-warn">${
@@ -1601,8 +1703,8 @@ function renderImportPreviews() {
                     : `<div class="preview-url-ok">✓ 已核對為單篇活動內頁（將顯示「前往活動原頁」＋「備援搜尋」）</div>`
                 }
               </div>
-            `
-            )
+            `;
+            })
             .join('')}
         </div>
       `;
@@ -2309,7 +2411,18 @@ async function copyLineItinerary() {
 
 function applyEventImport(mode) {
   if (!state.parsedEventPreview || state.parsedEventPreview.events.length === 0) return;
-  const incoming = state.parsedEventPreview.events;
+  const nowMs = Date.now();
+  const rawIncoming = state.parsedEventPreview.events;
+  const incoming = state.importKeepExpired
+    ? rawIncoming
+    : rawIncoming.filter((ev) => getEventLifecycle(ev, nowMs).status !== 'expired');
+
+  if (incoming.length === 0) {
+    showToast('解析出的活動皆已過期且未勾選強制保留，已取消匯入。');
+    return;
+  }
+
+  const droppedCount = rawIncoming.length - incoming.length;
 
   if (mode === 'overwrite') {
     state.events = incoming;
@@ -2329,16 +2442,18 @@ function applyEventImport(mode) {
   const inputEl = document.getElementById('import-textarea');
   if (inputEl) inputEl.value = '';
   state.parsedEventPreview = null;
+  state.importKeepExpired = false;
   renderImportPreviews();
 
   state.selectedDistrictKeys = [];
   state.emptyDistrictNotice = null;
   state.activeTab = 'explore';
   renderAll();
+  const dropNote = droppedCount > 0 ? `（已自動剔除 ${droppedCount} 筆過期）` : '';
   showToast(
     mode === 'overwrite'
-      ? `已覆蓋為 ${incoming.length} 筆本週活動！`
-      : `已合併新增 ${incoming.length} 筆活動（共 ${state.events.length} 筆）！`
+      ? `已覆蓋為 ${incoming.length} 筆有效活動${dropNote}！`
+      : `已合併新增 ${incoming.length} 筆活動${dropNote}！`
   );
 }
 
@@ -2577,8 +2692,19 @@ function bindEvents() {
     renderEventList();
   });
 
-  // 卡片內「僅看晚餐有開 (17:00後)」勾選切換
+  // 顯示已過期開關（除錯/回顧用）
+  document.getElementById('show-expired-toggle')?.addEventListener('change', (e) => {
+    state.showExpired = e.target.checked;
+    renderDistrictDropdown();
+    renderEventList();
+  });
+
+  // 匯入器「強制保留已過期活動」勾選切換
   document.body.addEventListener('change', (e) => {
+    if (e.target.id === 'import-keep-expired-cb') {
+      state.importKeepExpired = e.target.checked;
+      return;
+    }
     const dinnerOnlyCb = e.target.closest('[data-action="toggle-food-dinner-only"]');
     if (!dinnerOnlyCb) return;
     const eventId = dinnerOnlyCb.dataset.eventId;
@@ -2778,6 +2904,22 @@ function bindEvents() {
       return;
     }
 
+    if (e.target.closest('[data-action="clear-expired-itinerary"]')) {
+      const nowMs = Date.now();
+      const before = state.itineraryIds.length;
+      state.itineraryIds = state.itineraryIds.filter((id) => {
+        const ev = state.events.find((x) => x.id === id);
+        return ev && getEventLifecycle(ev, nowMs).status !== 'expired';
+      });
+      const removed = before - state.itineraryIds.length;
+      saveStorageJson(STORAGE_KEYS.ITINERARY, state.itineraryIds);
+      renderHeaderStats();
+      renderEventList();
+      renderItineraryTab();
+      showToast(`已清除 ${removed} 筆已過期的收藏活動`);
+      return;
+    }
+
     if (e.target.closest('[data-action="clear-itinerary"]')) {
       if (confirm('確定要清空「我的週末行程」所有活動、晚餐與追蹤盛事嗎？')) {
         state.itineraryIds = [];
@@ -2850,9 +2992,29 @@ https://www.accupass.com/event/261225080012345678`;
   document.getElementById('btn-export-json')?.addEventListener('click', () =>
     downloadJsonFile(state.events, 'weekend-events.json')
   );
+  document.getElementById('btn-force-refresh-json')?.addEventListener('click', async () => {
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys.filter((k) => k.startsWith('nkg-data-')).map((k) => caches.delete(k))
+        );
+      }
+    } catch (err) {
+      console.warn('清理快取失敗:', err);
+    }
+    localStorage.removeItem(STORAGE_KEYS.EVENTS);
+    localStorage.removeItem(STORAGE_KEYS.EVENTS_SOURCE);
+    await loadEventsData(true, { bustCache: true });
+    state.selectedDistrictKeys = [];
+    state.emptyDistrictNotice = null;
+    renderAll();
+    showToast('已清除過期快取並強制重新載入最新 JSON！');
+  });
+
   document.getElementById('btn-reset-default')?.addEventListener('click', async () => {
     if (!confirm('確定要重置回預設的 weekend-events.json 嗎？')) return;
-    await loadEventsData(true);
+    await loadEventsData(true, { bustCache: true });
     state.selectedDistrictKeys = [];
     state.emptyDistrictNotice = null;
     renderAll();

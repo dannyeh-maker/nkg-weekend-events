@@ -123,9 +123,16 @@
       <!-- 本月推薦年度大型節慶快選膠囊列 -->
       <section id="monthly-festivals-bar" class="monthly-festivals-bar" hidden aria-label="本月推薦年度大型節慶"></section>
 
-      <!-- 結果數量與活動卡片列表 -->
+      <!-- 結果數量、過期顯示開關與基準時間 -->
       <div class="results-bar">
         <span id="result-count" class="result-count"></span>
+        <div class="results-bar-right">
+          <label class="expired-toggle-label" for="show-expired-toggle">
+            <input id="show-expired-toggle" type="checkbox" />
+            <span>顯示已過期（除錯/回顧用）</span>
+          </label>
+          <span id="reference-clock-badge" class="reference-clock-badge"></span>
+        </div>
       </div>
       <div id="event-list" class="card-grid" aria-live="polite"></div>
     </section>
@@ -197,6 +204,9 @@
           <h3>📦 活動資料備份與還原</h3>
           <p>下載後可覆蓋專案內的 <code>data/weekend-events.json</code>。</p>
           <div class="backup-actions">
+            <button id="btn-force-refresh-json" type="button" class="primary-btn">
+              🔄 清除過期快取並強制重抓 JSON
+            </button>
             <button id="btn-export-json" type="button" class="secondary-btn">
               ⬇ 匯出 weekend-events.json
             </button>

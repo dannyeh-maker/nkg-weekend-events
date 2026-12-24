@@ -1086,6 +1086,39 @@ code {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.results-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.expired-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.expired-toggle-label input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--amber-500);
+}
+
+.reference-clock-badge {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: 2px 8px;
+  border-radius: 6px;
 }
 
 .result-count {
@@ -1137,6 +1170,58 @@ code {
 
 .event-card.is-ongoing {
   box-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.25);
+}
+
+.event-card.is-expired {
+  filter: grayscale(0.75);
+  opacity: 0.68;
+}
+
+.badge-active-now {
+  background: var(--green-soft);
+  color: var(--green-400);
+  border: 1px solid var(--green-border);
+}
+
+.badge-expired {
+  background: rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+}
+
+.import-expired-guard {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-sm);
+  background: rgba(251, 113, 133, 0.14);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  color: #fecdd3;
+  font-size: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.keep-expired-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.preview-valid-count {
+  color: var(--green-400);
+  font-weight: 700;
+}
+
+.preview-expired-count {
+  color: var(--warn-accent);
+  font-weight: 700;
+}
+
+.preview-item.is-expired {
+  opacity: 0.65;
 }
 
 /* 期間節慶專屬：金色雙框徽章與本週末重點高亮框 */

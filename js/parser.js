@@ -11,8 +11,18 @@ import {
   buildDirectSearchUrl,
   buildBackupSearchUrl,
 } from './urlValidator.js';
+import {
+  deriveEventTimestamps,
+  getEventLifecycle,
+  extractAllDatesYmd,
+} from './dateLifecycle.js';
 
-export { validateSourceUrl, buildDirectSearchUrl, buildBackupSearchUrl };
+export {
+  validateSourceUrl,
+  buildDirectSearchUrl,
+  buildBackupSearchUrl,
+  getEventLifecycle,
+};
 
 function inferVenueCategory(raw) {
   const explicit = String(raw.venue_category || '').trim();
@@ -31,38 +41,8 @@ function inferVenueCategory(raw) {
 const VALID_DAY_TAGS = ['週五晚', '週六', '週日'];
 const VALID_CONFIDENCE = ['verified', 'inferred', 'unknown'];
 
-/**
- * 從檔期文字（例："2026/12/19 - 2027/01/01" 或 "至 2026-03-31"）擷取最後一個明確西元日期 YYYY-MM-DD
- */
-export function extractEndDateYmd(text = '') {
-  const matches = [...String(text || '').matchAll(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/g)];
-  if (matches.length === 0) return '';
-  const last = matches[matches.length - 1];
-  const y = Number(last[1]);
-  const m = String(Number(last[2])).padStart(2, '0');
-  const d = String(Number(last[3])).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-/**
- * 判斷活動是否已過期（比對 end_date 或 festival_period 結束日是否早於今日）
- */
-export function isEventExpired(ev, referenceDate = new Date()) {
-  const endYmd = String(ev?.end_date || '').trim() || extractEndDateYmd(ev?.festival_period || '');
-  if (!endYmd) return false;
-  const parts = endYmd.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(Number.isNaN)) return false;
-  const endDt = new Date(parts[0], parts[1] - 1, parts[2], 23, 59, 59, 999);
-  const todayStart = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate(),
-    0,
-    0,
-    0,
-    0
-  );
-  return endDt.getTime() < todayStart.getTime();
+export function isEventExpired(ev, nowMs = Date.now()) {
+  return getEventLifecycle(ev, typeof nowMs === 'number' ? nowMs : nowMs.getTime()).status === 'expired';
 }
 
 function generateId(title, idx) {
@@ -150,9 +130,15 @@ export function normalizeEvent(raw, index = 0) {
   const venue_category = inferVenueCategory(raw);
   const festival_period = String(raw.festival_period || '').trim();
   const weekend_highlight = String(raw.weekend_highlight || '').trim();
-  const end_date = String(raw.end_date || '').trim() || extractEndDateYmd(festival_period);
   const day_tags = normalizeDayTags(raw.day_tags);
   const time_text = String(raw.time_text || '').trim() || '依主辦單位公告';
+  const timestamps = deriveEventTimestamps({
+    ...raw,
+    event_type,
+    festival_period,
+    day_tags,
+    time_text,
+  });
   const rawSummary = String(raw.summary || '').trim();
   const summary = rawSummary
     ? rawSummary.slice(0, 28)
@@ -183,7 +169,9 @@ export function normalizeEvent(raw, index = 0) {
     venue_category,
     festival_period,
     weekend_highlight,
-    end_date,
+    start_at: timestamps.start_at,
+    end_at: timestamps.end_at,
+    festival_end_at: timestamps.festival_end_at,
     day_tags,
     time_text,
     venue,
@@ -283,6 +271,9 @@ function parsePlainTextBlock(block, index) {
     : '';
   const highlightLine = lines.find((l) => /^(本週末重點|週末重點|本週重頭戲)[:：]/.test(l));
   const weekend_highlight = highlightLine ? highlightLine.trim() : '';
+  const allDates = extractAllDatesYmd(fullText);
+  const start_at = allDates.length >= 1 ? allDates[0] : '';
+  const end_at = allDates.length >= 2 ? allDates[allDates.length - 1] : allDates[0] || '';
   const day_tags = inferDayTagsFromText(fullText);
 
   return normalizeEvent(
@@ -294,6 +285,8 @@ function parsePlainTextBlock(block, index) {
       event_type,
       festival_period,
       weekend_highlight,
+      start_at,
+      end_at,
       day_tags,
       time_text,
       venue: venue || '依現場公告為準',
